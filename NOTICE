@@ -8,7 +8,7 @@ works with.
 Included third-party material:
 
 - connector/src/main/proto/substrate/ateapi/v1/ateapi.proto: copied unchanged from Agent Substrate
-  (https://github.com/agent-substrate/substrate, v1.0.1), Copyright 2026 The Agent Substrate Authors, Apache License,
+  (https://github.com/agent-substrate/substrate, v1.1.0), Copyright 2026 The Agent Substrate Authors, Apache License,
   Version 2.0.
 
 The connector's runtime jar (connector, `-runtime` classifier) bundles, relocated:

@@ -7,8 +7,8 @@
 
 # Keep these equal to deploy/substrate.env.
 ARG SUBSTRATE_REPOSITORY=https://github.com/agent-substrate/substrate.git
-ARG SUBSTRATE_COMMIT=20778a6dbb01f13024642851bb592bf67c9fec05
-ARG GO_IMAGE=golang:1.27.4-bookworm
+ARG SUBSTRATE_COMMIT=16a64bfcacc70d0c151d3a4be810fe87632f34a5
+ARG GO_IMAGE=golang:1.27.5-bookworm
 
 FROM ${GO_IMAGE} AS substrate
 ARG SUBSTRATE_REPOSITORY

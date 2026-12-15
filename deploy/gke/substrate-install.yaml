@@ -5,10 +5,10 @@ apiVersion: install.ate.dev/v1alpha1
 kind: SubstrateInstall
 namespace: ate-system
 context: ${KUBE_CONTEXT}
-# The published v1.0.1 release images; the manifests come from the checkout, which must be at that tag.
+# The published v1.1.0 release images; the manifests come from the checkout, which must be at that tag.
 images:
   repo: ghcr.io/agent-substrate/substrate
-  tag: v1.0.1
+  tag: v1.1.0
 # gVisor only: the microVM class needs /dev/kvm (nested virtualization) and an asset bucket.
 sandboxClasses: gvisor
 # Workloads can wait minutes for the node autoscaler: PostgreSQL took almost 5 minutes to get a node on a managed

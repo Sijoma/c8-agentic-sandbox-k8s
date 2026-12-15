@@ -216,7 +216,7 @@ Development runs on kind; integration on GKE (`deploy/gke/`). A cluster needs:
 - snapshot storage: a GCS bucket, a snapshot transfer service account, and the grants of `ate-system/ate-api-server`
   (Substrate's operator guide).
 
-`deploy/gke/install.sh` installs Substrate `v1.0.1` from its release images with `deploy/gke/substrate-install.yaml`,
+`deploy/gke/install.sh` installs Substrate `v1.1.0` from its release images with `deploy/gke/substrate-install.yaml`,
 then the WorkerPool, template and controller; the installer image runs the same script as a Job in the cluster.
 
 **Findings that shape it:**
@@ -257,8 +257,8 @@ latest release `v1.0.1`):
   reply, not a TCP connect.
 - `atenet-router` authenticates clients with mTLS; its response timeout defaults to 5 minutes.
 
-**Implementation baseline.** M0 uses Substrate `v1.0.1`, commit
-`20778a6dbb01f13024642851bb592bf67c9fec05`, recorded in `deploy/substrate.env`. Recheck design facts above against
+**Implementation baseline.** Substrate `v1.1.0`, commit
+`16a64bfcacc70d0c151d3a4be810fe87632f34a5`, recorded in `deploy/substrate.env` (upgraded from M0's `v1.0.1`). Recheck design facts above against
 this tag before relying on them in code. The pinned install also depends on `ClusterTrustBundle` and
 `PodCertificateRequest`, and its default atelet manifest uses GKE credential-provider host paths.
 
