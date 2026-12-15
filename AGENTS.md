@@ -19,6 +19,10 @@ and demos. A proof of concept, cloud-neutral (ADR 0006).
 
 ## Rules
 
+- **This repository is public.** No internal system names, hosts, cloud projects, people, plans or credentials, in
+  files or commit messages; keep examples cloud-neutral ("a managed cluster, for example GKE"). CI checks every push
+  and pull request (`.github/workflows/boundary.yaml`: gitleaks, and `hack/check-public-boundary` with a list kept
+  outside the repository).
 - **The protocol wins.** If `SPEC.md` and the sandbox protocol disagree, follow the protocol and fix the spec in the
   same change.
 - **Protocol constants are not configuration:** `PT60S` default and `PT4M` maximum timeout, 30,000 output characters,
@@ -45,6 +49,7 @@ and demos. A proof of concept, cloud-neutral (ADR 0006).
 | `hack/` | Bash, Python | `hack/m0-preflight_test.sh`; shellcheck on the Bash scripts; `hack/kind-setup` (prepares kind); `hack/m1-smoke --context kind-kind` (live); `hack/m4-density` (sandboxes per worker); `hack/render-timeline` (Python). `hack/lib/kind.sh` holds the shared helpers |
 | `images/` | Dockerfiles | Sandbox images (`py312`, and its target `data` with pandas), connectors runtimes (`connectors-bundle`, `connectors-sandbox`; built, not published), `connector-jar` (the jar alone, for an init container beside Camunda's unchanged runtime image), the installer. Build from the repository root |
 | `examples/bpmn/` | BPMN | `m3a-substrate-sandbox.bpmn` (`hack/m3a-kind`); `agent-sandbox-demo.bpmn` (`hack/agent-demo`); `agent-review-demo.bpmn` with a Tasklist review (`hack/agent-review-demo`, `hack/demo-live`). The agent demos need an OpenRouter key |
+| `.github/workflows/boundary.yaml` | GitHub Actions | gitleaks on the whole history; `hack/check-public-boundary` on the files and new commit messages, with the `INTERNAL_TERMS` secret |
 | `.github/workflows/images.yaml` | GitHub Actions | Tests everything, builds the images for amd64 and arm64, pushes them to `ghcr.io/sijoma/c8-agentic-sandbox-k8s/` on `main`. `actionlint` checks it |
 
 ## Local Substrate
