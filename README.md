@@ -6,6 +6,20 @@
 
 # c8-agentic-sandbox-k8s
 
+## Quickstart
+
+```bash
+# Clone the repository
+git clone https://github.com/Sijoma/c8-agentic-sandbox-k8s.git
+cd c8-agentic-sandbox-k8s
+
+# Build the Docker image (optional, if Dockerfile is present)
+docker build -t c8-agentic-sandbox .
+
+# Run the sandbox (adjust options as needed)
+docker run --rm -v $(pwd):/workspace c8-agentic-sandbox
+```
+
 A sandbox for the [Camunda](https://camunda.com) AI Agent on Kubernetes. The model writes code, Camunda runs it as a
 job in an isolated sandbox on [Agent Substrate](https://github.com/agent-substrate/substrate), and the process keeps
 the results, the files and the audit trail.
