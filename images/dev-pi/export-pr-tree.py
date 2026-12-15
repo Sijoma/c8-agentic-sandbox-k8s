@@ -142,21 +142,14 @@ def build_tree(repo_dir: Path, base_branch: str = "main") -> tuple[list[dict[str
     return tree, blobs, "\n".join(summary_lines)
 
 
-def export_pr(request_file: Path, consume: bool) -> dict[str, object]:
-    if not request_file.exists():
-        return {"hasPr": False}
-
-    req = json.loads(request_file.read_text(encoding="utf-8"))
+def export_pr_dict(req: dict) -> dict[str, object]:
     required = ["repoDir", "owner", "repo", "baseBranch", "branchName", "commitMessage", "prTitle", "prBody"]
     missing = [k for k in required if not isinstance(req.get(k), str) or not req[k].strip()]
     if missing:
-        raise ValueError(f"pr-request.json missing required string fields: {', '.join(missing)}")
+        raise ValueError(f"PR request missing required string fields: {', '.join(missing)}")
 
     repo_dir = Path(req["repoDir"]).resolve()
     tree, blobs, diff_summary = build_tree(repo_dir, req["baseBranch"].strip())
-
-    if consume:
-        request_file.unlink()
 
     return {
         "hasPr": True,
@@ -173,6 +166,17 @@ def export_pr(request_file: Path, consume: bool) -> dict[str, object]:
     }
 
 
+def export_pr(request_file: Path, consume: bool) -> dict[str, object]:
+    if not request_file.exists():
+        return {"hasPr": False}
+
+    req = json.loads(request_file.read_text(encoding="utf-8"))
+    payload = export_pr_dict(req)
+    if consume:
+        request_file.unlink()
+    return payload
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export PR proposal as GitHub Git Data API payload")
     parser.add_argument(
@@ -185,10 +189,32 @@ def main() -> int:
         action="store_true",
         help="Delete the request file after a successful export",
     )
+    parser.add_argument("--repo-dir")
+    parser.add_argument("--owner")
+    parser.add_argument("--repo")
+    parser.add_argument("--base-branch", default="main")
+    parser.add_argument("--branch-name")
+    parser.add_argument("--commit-message")
+    parser.add_argument("--pr-title")
+    parser.add_argument("--pr-body")
     args = parser.parse_args()
 
     try:
-        payload = export_pr(Path(args.request_file), consume=args.consume)
+        if args.repo_dir:
+            payload = export_pr_dict(
+                {
+                    "repoDir": args.repo_dir,
+                    "owner": args.owner or "",
+                    "repo": args.repo or "",
+                    "baseBranch": args.base_branch or "main",
+                    "branchName": args.branch_name or "",
+                    "commitMessage": args.commit_message or args.pr_title or "",
+                    "prTitle": args.pr_title or "",
+                    "prBody": args.pr_body or "",
+                }
+            )
+        else:
+            payload = export_pr(Path(args.request_file), consume=args.consume)
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"hasPr": False, "error": str(exc)}))
         return 1

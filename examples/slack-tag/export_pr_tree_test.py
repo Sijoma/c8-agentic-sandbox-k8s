@@ -149,6 +149,44 @@ class ExportPrTreeTest(unittest.TestCase):
             self.assertEqual(out["tree"][0]["path"], "keep.txt")
             self.assertEqual(out["tree"][0]["content"], "committed\n")
 
+    def test_exports_via_cli_flags_without_request_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            (repo / "keep.txt").write_text("cli-flag\n", encoding="utf-8")
+
+            proc = subprocess.run(
+                [
+                    "python3",
+                    str(SCRIPT),
+                    "--repo-dir",
+                    str(repo),
+                    "--owner",
+                    "acme",
+                    "--repo",
+                    "demo",
+                    "--base-branch",
+                    "main",
+                    "--branch-name",
+                    "bot/cli",
+                    "--commit-message",
+                    "CLI commit",
+                    "--pr-title",
+                    "CLI PR",
+                    "--pr-body",
+                    "Opened from CLI flags",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0)
+            out = json.loads(proc.stdout)
+            self.assertTrue(out["hasPr"])
+            self.assertEqual(out["owner"], "acme")
+            self.assertEqual(out["tree"][0]["content"], "cli-flag\n")
+
 
 if __name__ == "__main__":
     unittest.main()

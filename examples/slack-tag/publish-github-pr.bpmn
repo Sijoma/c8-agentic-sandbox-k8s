@@ -143,7 +143,7 @@
           <zeebe:input source="bearer" target="authentication.type" />
           <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
           <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
-          <zeebe:input source="={title: prProposal.prTitle, body: prProposal.prBody, head: prProposal.branchName, base: prProposal.baseBranch}" target="body" />
+          <zeebe:input source="={title: prProposal.prTitle, body: prProposal.prBody, head: prProposal.branchName, base: prProposal.baseBranch, draft: if prProposal.draft != null then prProposal.draft else true}" target="body" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
       <bpmn:incoming>f_p4</bpmn:incoming>
