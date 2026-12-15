@@ -1,44 +1,42 @@
-# Slack-tag coding agent on Camunda 8 + Agent Substrate
+# Slack-tag AI coding agent on Camunda 8 + Agent Substrate
 
-A Claude Tag-style Slack bot backed by [Agent Substrate](https://github.com/agent-substrate/substrate) and orchestrated
-by a standard Camunda 8.10 BPMN process — with **zero custom workers** and **no GitHub write credentials inside the
-sandbox**.
+A Claude Tag-style Slack coding bot orchestrated by **Camunda 8.10's AI Agent Ad-Hoc Subprocess** and backed by
+[Agent Substrate](https://github.com/agent-substrate/substrate) — with **zero custom workers**, **zero PATs**, and
+**no GitHub write credentials inside the sandbox**.
 
 ## How it works
 
 1. **One Slack thread = one Camunda process instance** (`threadKey = channel + ":" + thread_ts`).
-2. **Coding harness inside the sandbox:** Each turn invokes `pi` (`@mariozechner/pi-coding-agent`) inside a `dev-pi-v1`
-   Substrate actor (`git`, `rg`, `fd`, `jq`, Python 3.12 with `pandas`/`matplotlib`/`pytest`, Node.js, Go).
-   - Sessions are persisted in `/workspace/.pi-sessions` and survive Substrate's 30 s idle snapshot/hibernate cycle,
-     resuming in under a second when someone replies in the thread.
-   - `atenet-egress` injects the OpenRouter API key into outbound requests (`pi-github-ro` posture); the sandbox only
-     sees a placeholder env var.
-   - If a turn hits the `PT4M` protocol cap, BPMN automatically loops with `run-pi-turn <id> --continue` (up to 3
-     continuations).
-3. **Out-of-sandbox PR approval gate:**
-   - The sandbox has **read-only** access to GitHub. To propose code changes, `pi` leaves edits in the cloned working
-     tree and writes `/workspace/out/pr-request.json`.
-   - A deterministic helper (`export-pr-tree --consume`) exports the changed text files as a GitHub Git Data API tree.
-   - Camunda posts **Approve / Reject** buttons in Slack *and* opens a **Tasklist User Task** (`slack-pr-approval.form`).
-     Clicking either interrupts the other.
-   - Only after human approval do 5 modeled Camunda REST Connector tasks (`GET ref` → `POST trees` → `POST commits` →
-     `POST refs` → `POST pulls`) push the branch and open the PR using `{{secrets.GITHUB_WRITE_TOKEN}}` outside the
-     sandbox.
+2. **Hybrid Camunda AI Agent (`slack-tag.bpmn`):** Camunda's AI Agent (`io.camunda.agenticai:aiagent:subprocess:2`)
+   orchestrates each thread turn with four first-class BPMN tools visible in Operate:
+   - `run_coding_agent` — runs `pi` (`@mariozechner/pi-coding-agent`) inside an isolated `dev-pi-v1` gVisor Substrate
+     sandbox (`git`, `rg`, `fd`, `jq`, Python 3.12 with `pandas`/`matplotlib`/`pytest`, Node.js, Go). Sessions and
+     `/workspace` persist across Substrate's 30 s idle snapshot/hibernate cycle and resume in under a second on reply.
+     `atenet-egress` injects the OpenRouter key (`pi-github-ro` posture); the sandbox never holds real credentials.
+   - `open_draft_pr` — calls `export-and-publish-pr.bpmn` → `publish-github-pr.bpmn` to export modified/added/deleted
+     text and binary files from the sandbox and open a GitHub **Draft PR** via GitHub's Git Data API (`GET ref` →
+     `POST blobs` → `POST trees` → `POST commits` → `POST refs` → `POST pulls`).
+   - `list_accessible_repos` — lists all repositories installed on Camunda's GitHub App.
+   - `read_github` — performs read-only GitHub REST API lookups (issues, PRs, repo metadata).
+3. **Native Camunda GitHub App auth:** All GitHub tasks use Camunda's built-in `createGithubAppInstallationToken`
+   function on `io.camunda:http-json:1` — short-lived installation tokens minted inside the Connectors runtime, never
+   stored in Zeebe variables and never exposed to the sandbox.
 
 ## Running locally on `kind` (no tunnel needed)
 
-The BPMN uses **Camunda Inbound Webhooks** so the exact same process works on public Kubernetes/GKE clusters (Slack
-posts straight to Camunda) and locally on `kind` (using the tiny `socket-bridge` forwarder).
+The BPMN uses **Camunda Inbound Webhooks** so the same process works on Kubernetes clusters with public ingress (Slack posts
+directly to Camunda) and locally on `kind` (using the `socket-bridge` forwarder).
 
-1. **Deploy the image, template, posture, BPMN, and form to `kind` in one step:**
+1. **Deploy the image, template, posture, and BPMN processes to `kind` in one step:**
    ```sh
    hack/slack-tag-kind --kubeconfig /tmp/c8-kind.kubeconfig --context kind-kind
    ```
    *(Pass `--image ghcr.io/sijoma/c8-agentic-sandbox-k8s/sandbox-dev-pi:main` to skip building locally once published.)*
 
-2. **Set Camunda connector secrets** on the connectors runtime:
+2. **Set Camunda connector secrets** on `camunda-connectors`:
+   - `OPENROUTER_API_KEY` (used by Camunda's AI Agent connector)
    - `SLACK_BOT_TOKEN` (`xoxb-...`)
-   - `GITHUB_WRITE_TOKEN` (fine-grained PAT scoped to the repos you want PRs opened on — never mounted into Substrate)
+   - `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY` (from a GitHub App with `Contents: Read & write` and `Pull requests: Read & write` installed on the target repos)
 
 3. **Create the `camunda-tag` Slack App** from `slack-app-manifest.yaml` and install it to your workspace.
 
@@ -47,16 +45,16 @@ posts straight to Camunda) and locally on `kind` (using the tiny `socket-bridge`
    cd examples/slack-tag/socket-bridge
    SLACK_APP_TOKEN="xapp-..." \
    SLACK_SIGNING_SECRET="..." \
-   WEBHOOK_MENTION_URL="http://localhost:8080/inbound/slack-tag-mention" \
-   WEBHOOK_REPLY_URL="http://localhost:8080/inbound/slack-tag-reply" \
-   WEBHOOK_APPROVAL_URL="http://localhost:8080/inbound/slack-tag-approval" \
+   WEBHOOK_MENTION_URL="http://localhost:18080/inbound/slack-tag-mention" \
+   WEBHOOK_REPLY_URL="http://localhost:18080/inbound/slack-tag-reply" \
    go run .
    ```
 
-5. **Tag `@camunda-tag` in a Slack channel** with a coding or data task.
+5. **Tag `@camunda-tag` in a Slack channel** — e.g. `@camunda-tag which repos can you access?` or ask it to edit a repo
+   and open a draft PR.
 
-## Running on a cluster with public ingress (GKE / cloud K8s)
+## Running on a cluster with public ingress (for example GKE)
 
-Skip `socket-bridge`: disable Socket Mode in your Slack App, point Slack's Events API and Interactivity Request URLs at
-your Camunda Connectors ingress endpoints (`/inbound/slack-tag-mention`, `/inbound/slack-tag-reply`,
-`/inbound/slack-tag-approval`), and raise `memoryBytes` in `deploy/templates/dev-pi-v1.yaml` to `2147483648` (2 GiB).
+Skip `socket-bridge`: disable Socket Mode in your Slack App, point Slack's Events API Request URL at your Camunda
+Connectors ingress endpoints (`/inbound/slack-tag-mention`, `/inbound/slack-tag-reply`), and raise `memoryBytes` in
+`deploy/templates/dev-pi-v1.yaml` to `2147483648` (2 GiB).
