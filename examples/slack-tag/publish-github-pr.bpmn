@@ -43,7 +43,31 @@
       <bpmn:incoming>f_p0</bpmn:incoming>
       <bpmn:outgoing>f_p1</bpmn:outgoing>
     </bpmn:serviceTask>
-    <bpmn:sequenceFlow id="f_p1" sourceRef="gh_get_ref" targetRef="gh_create_tree" />
+    <bpmn:sequenceFlow id="f_p1" sourceRef="gh_get_ref" targetRef="gh_create_blobs" />
+
+    <!-- Upload any binary files (e.g. PNGs) as base64 Git blobs; skipped cleanly when blobs is empty -->
+    <bpmn:serviceTask id="gh_create_blobs" name="GitHub: Upload binary blobs">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/blobs&quot;" target="url" />
+          <zeebe:input source="bearer" target="authentication.type" />
+          <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
+          <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={content: blob.contentBase64, encoding: &quot;base64&quot;}" target="body" />
+          <zeebe:output source="={path: blob.path, mode: blob.mode, type: &quot;blob&quot;, sha: response.body.sha}" target="blobTreeEntry" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_p1</bpmn:incoming>
+      <bpmn:outgoing>f_p1b</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="true">
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="=if prProposal.blobs != null then prProposal.blobs else []" inputElement="blob" outputCollection="blobTreeEntries" outputElement="=blobTreeEntry" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_p1b" sourceRef="gh_create_blobs" targetRef="gh_create_tree" />
 
     <bpmn:serviceTask id="gh_create_tree" name="GitHub: Create tree">
       <bpmn:extensionElements>
@@ -54,11 +78,11 @@
           <zeebe:input source="bearer" target="authentication.type" />
           <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
           <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
-          <zeebe:input source="={base_tree: baseSha, tree: prProposal.tree}" target="body" />
+          <zeebe:input source="={base_tree: baseSha, tree: concatenate(prProposal.tree, if blobTreeEntries != null then blobTreeEntries else [])}" target="body" />
           <zeebe:output source="=response.body.sha" target="newTreeSha" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
-      <bpmn:incoming>f_p1</bpmn:incoming>
+      <bpmn:incoming>f_p1b</bpmn:incoming>
       <bpmn:outgoing>f_p2</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:sequenceFlow id="f_p2" sourceRef="gh_create_tree" targetRef="gh_create_commit" />
@@ -125,17 +149,19 @@
     <bpmndi:BPMNPlane id="publish_plane" bpmnElement="publish-github-pr">
       <bpmndi:BPMNShape id="start_publish_di" bpmnElement="start_publish"><dc:Bounds x="80" y="102" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="gh_get_ref_di" bpmnElement="gh_get_ref"><dc:Bounds x="165" y="80" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="gh_create_tree_di" bpmnElement="gh_create_tree"><dc:Bounds x="315" y="80" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="gh_create_commit_di" bpmnElement="gh_create_commit"><dc:Bounds x="465" y="80" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="gh_create_ref_di" bpmnElement="gh_create_ref"><dc:Bounds x="615" y="80" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="gh_open_pr_di" bpmnElement="gh_open_pr"><dc:Bounds x="765" y="80" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="end_publish_di" bpmnElement="end_publish"><dc:Bounds x="922" y="102" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_blobs_di" bpmnElement="gh_create_blobs"><dc:Bounds x="315" y="80" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_tree_di" bpmnElement="gh_create_tree"><dc:Bounds x="465" y="80" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_commit_di" bpmnElement="gh_create_commit"><dc:Bounds x="615" y="80" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_ref_di" bpmnElement="gh_create_ref"><dc:Bounds x="765" y="80" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_open_pr_di" bpmnElement="gh_open_pr"><dc:Bounds x="915" y="80" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_publish_di" bpmnElement="end_publish"><dc:Bounds x="1072" y="102" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="f_p0_di" bpmnElement="f_p0"><di:waypoint x="116" y="120" /><di:waypoint x="165" y="120" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_p1_di" bpmnElement="f_p1"><di:waypoint x="275" y="120" /><di:waypoint x="315" y="120" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_p2_di" bpmnElement="f_p2"><di:waypoint x="425" y="120" /><di:waypoint x="465" y="120" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_p3_di" bpmnElement="f_p3"><di:waypoint x="575" y="120" /><di:waypoint x="615" y="120" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_p4_di" bpmnElement="f_p4"><di:waypoint x="725" y="120" /><di:waypoint x="765" y="120" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_p5_di" bpmnElement="f_p5"><di:waypoint x="875" y="120" /><di:waypoint x="922" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_p1b_di" bpmnElement="f_p1b"><di:waypoint x="425" y="120" /><di:waypoint x="465" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_p2_di" bpmnElement="f_p2"><di:waypoint x="575" y="120" /><di:waypoint x="615" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_p3_di" bpmnElement="f_p3"><di:waypoint x="725" y="120" /><di:waypoint x="765" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_p4_di" bpmnElement="f_p4"><di:waypoint x="875" y="120" /><di:waypoint x="915" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_p5_di" bpmnElement="f_p5"><di:waypoint x="1025" y="120" /><di:waypoint x="1072" y="120" /></bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>

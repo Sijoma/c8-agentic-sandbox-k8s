@@ -10,6 +10,7 @@ GitHub's Git Data API without any write token ever entering the sandbox.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import subprocess
@@ -54,13 +55,47 @@ def parse_status_z(raw: bytes) -> list[tuple[str, str]]:
     return entries
 
 
-def build_tree(repo_dir: Path) -> tuple[list[dict[str, object]], str]:
+def parse_diff_name_status_z(raw: bytes) -> list[tuple[str, str]]:
+    """Parse `git diff --name-status -z <base>...HEAD` into (xy, path) entries."""
+    entries: list[tuple[str, str]] = []
+    parts = [p for p in raw.split(b"\0") if p]
+    i = 0
+    while i < len(parts):
+        status = parts[i].decode("utf-8", errors="replace")
+        code = status[:1]
+        if code in ("R", "C") and i + 2 < len(parts):
+            old_path = parts[i + 1].decode("utf-8", errors="strict")
+            new_path = parts[i + 2].decode("utf-8", errors="strict")
+            entries.append(("D ", old_path))
+            entries.append(("A ", new_path))
+            i += 3
+        elif i + 1 < len(parts):
+            path = parts[i + 1].decode("utf-8", errors="strict")
+            entries.append((code + " ", path))
+            i += 2
+        else:
+            break
+    return entries
+
+
+def build_tree(repo_dir: Path, base_branch: str = "main") -> tuple[list[dict[str, object]], list[dict[str, str]], str]:
     status_raw = run_git(repo_dir, "status", "--porcelain", "-z", "-uall")
     entries = parse_status_z(status_raw)
     if not entries:
-        raise ValueError("repository has no uncommitted changes to export")
+        # Fall back to commits made on a local branch ahead of base_branch.
+        for ref in (f"origin/{base_branch}", base_branch):
+            try:
+                diff_raw = run_git(repo_dir, "diff", "--name-status", "-z", f"{ref}...HEAD")
+                entries = parse_diff_name_status_z(diff_raw)
+                if entries:
+                    break
+            except subprocess.CalledProcessError:
+                continue
+    if not entries:
+        raise ValueError("repository has no uncommitted or committed branch changes to export")
 
     tree: list[dict[str, object]] = []
+    blobs: list[dict[str, str]] = []
     total_bytes = 0
     summary_lines: list[str] = []
 
@@ -75,26 +110,36 @@ def build_tree(repo_dir: Path) -> tuple[list[dict[str, object]], str]:
             continue
 
         raw = file_path.read_bytes()
-        if b"\x00" in raw:
-            raise ValueError(f"binary file cannot be exported via Git Data API JSON: {rel_path}")
-
-        try:
-            content = raw.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise ValueError(f"non-UTF-8 file cannot be exported via Git Data API JSON: {rel_path}") from exc
-
-        total_bytes += len(raw)
-        if total_bytes > MAX_TOTAL_BYTES:
-            raise ValueError(
-                f"exported files exceed {MAX_TOTAL_BYTES} bytes limit for inline Git Data API payload"
-            )
-
         mode = "100755" if os.access(file_path, os.X_OK) else "100644"
-        tree.append({"path": rel_path, "mode": mode, "type": "blob", "content": content})
         tag = "A" if "?" in xy or "A" in xy else "M"
-        summary_lines.append(f"{tag}  {rel_path} ({len(raw)} bytes)")
 
-    return tree, "\n".join(summary_lines)
+        is_binary = b"\x00" in raw
+        content: str | None = None
+        if not is_binary:
+            try:
+                content = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                is_binary = True
+
+        if is_binary:
+            b64 = base64.b64encode(raw).decode("ascii")
+            total_bytes += len(b64)
+            if total_bytes > MAX_TOTAL_BYTES:
+                raise ValueError(
+                    f"exported files exceed {MAX_TOTAL_BYTES} bytes limit for inline Git Data API payload"
+                )
+            blobs.append({"path": rel_path, "mode": mode, "contentBase64": b64})
+            summary_lines.append(f"{tag}  {rel_path} ({len(raw)} bytes, binary)")
+        else:
+            total_bytes += len(raw)
+            if total_bytes > MAX_TOTAL_BYTES:
+                raise ValueError(
+                    f"exported files exceed {MAX_TOTAL_BYTES} bytes limit for inline Git Data API payload"
+                )
+            tree.append({"path": rel_path, "mode": mode, "type": "blob", "content": content})
+            summary_lines.append(f"{tag}  {rel_path} ({len(raw)} bytes)")
+
+    return tree, blobs, "\n".join(summary_lines)
 
 
 def export_pr(request_file: Path, consume: bool) -> dict[str, object]:
@@ -108,7 +153,7 @@ def export_pr(request_file: Path, consume: bool) -> dict[str, object]:
         raise ValueError(f"pr-request.json missing required string fields: {', '.join(missing)}")
 
     repo_dir = Path(req["repoDir"]).resolve()
-    tree, diff_summary = build_tree(repo_dir)
+    tree, blobs, diff_summary = build_tree(repo_dir, req["baseBranch"].strip())
 
     if consume:
         request_file.unlink()
@@ -124,6 +169,7 @@ def export_pr(request_file: Path, consume: bool) -> dict[str, object]:
         "prBody": req["prBody"].strip(),
         "diffSummary": diff_summary,
         "tree": tree,
+        "blobs": blobs,
     }
 
 

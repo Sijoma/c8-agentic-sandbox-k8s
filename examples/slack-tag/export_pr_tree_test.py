@@ -82,13 +82,14 @@ class ExportPrTreeTest(unittest.TestCase):
             self.assertIn("M  keep.txt", out["diffSummary"])
             self.assertIn("D  delete-me.txt", out["diffSummary"])
 
-    def test_rejects_binary_file(self) -> None:
+    def test_exports_binary_file_as_base64_blob(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "repo"
             repo.mkdir()
             init_repo(repo)
-            (repo / "img.bin").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00")
+            raw = b"\x89PNG\r\n\x1a\n\x00\x00"
+            (repo / "img.png").write_bytes(raw)
 
             req_file = root / "pr-request.json"
             req_file.write_text(
@@ -108,9 +109,45 @@ class ExportPrTreeTest(unittest.TestCase):
             )
 
             code, out = run_export(req_file)
-            self.assertEqual(code, 1)
-            self.assertFalse(out["hasPr"])
-            self.assertIn("binary file", out["error"])
+            self.assertEqual(code, 0)
+            self.assertTrue(out["hasPr"])
+            self.assertEqual(len(out["blobs"]), 1)
+            self.assertEqual(out["blobs"][0]["path"], "img.png")
+            self.assertIn("binary", out["diffSummary"])
+
+    def test_exports_committed_branch_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            run_git(repo, "checkout", "-b", "feature-x")
+            (repo / "keep.txt").write_text("committed\n", encoding="utf-8")
+            run_git(repo, "add", "keep.txt")
+            run_git(repo, "commit", "-m", "feat")
+
+            req_file = root / "pr-request.json"
+            req_file.write_text(
+                json.dumps(
+                    {
+                        "repoDir": str(repo),
+                        "owner": "acme",
+                        "repo": "demo",
+                        "baseBranch": "main",
+                        "branchName": "feature-x",
+                        "commitMessage": "feat",
+                        "prTitle": "feat",
+                        "prBody": "Body",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            code, out = run_export(req_file)
+            self.assertEqual(code, 0)
+            self.assertTrue(out["hasPr"])
+            self.assertEqual(out["tree"][0]["path"], "keep.txt")
+            self.assertEqual(out["tree"][0]["content"], "committed\n")
 
 
 if __name__ == "__main__":
