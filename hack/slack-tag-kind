@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Deploy the camunda-tag Slack coding agent example (examples/slack-tag/) on kind:
+# 1. Builds and pushes images/dev-pi/Dockerfile to the local kind registry (or uses --image).
+# 2. Creates/updates the dev-pi-v1 ActorTemplate in atespace c8-poc.
+# 3. Merges examples/slack-tag/posture-pi-github-ro.json into CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES
+#    on deploy/camunda-connectors and waits for rollout.
+# 4. Deploys examples/slack-tag/slack-tag.bpmn and slack-pr-approval.form to Camunda 8.10.
+#
+# Usage: hack/slack-tag-kind --kubeconfig PATH --context NAME [--image REF]
+
+set -Eeuo pipefail
+
+KUBECONFIG_FILE=""
+KUBE_CONTEXT=""
+DEV_PI_IMAGE=""
+while (($#)); do
+  case "$1" in
+    --kubeconfig) KUBECONFIG_FILE="$2"; shift 2 ;;
+    --context) KUBE_CONTEXT="$2"; shift 2 ;;
+    --image) DEV_PI_IMAGE="$2"; shift 2 ;;
+    -h | --help) sed -n '2,10p' "$0"; exit 0 ;;
+    *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "${KUBECONFIG_FILE}" && -n "${KUBE_CONTEXT}" ]] || { printf 'error: --kubeconfig and --context are required\n' >&2; exit 2; }
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=hack/lib/kind.sh
+source "${root}/hack/lib/kind.sh"
+
+port=18090
+api="http://127.0.0.1:${port}"
+pf_pid=""
+tmp_tpl=""
+cleanup() {
+  if [[ -n "${pf_pid}" ]]; then kill "${pf_pid}" 2>/dev/null || true; fi
+  if [[ -n "${tmp_tpl}" ]]; then rm -f "${tmp_tpl}"; fi
+}
+trap cleanup EXIT
+
+printf '== 1. Checking cluster prerequisites\n'
+kind_k -n camunda get deploy camunda-connectors >/dev/null 2>&1 ||
+  { printf 'error: deploy/camunda-connectors not found in namespace camunda (run hack/m3a-kind first)\n' >&2; exit 1; }
+kind_k -n c8-sandbox-credentials get secret openrouter >/dev/null 2>&1 ||
+  printf 'warning: Secret c8-sandbox-credentials/openrouter not found yet; atenet-egress needs it for OpenRouter calls\n' >&2
+
+printf '== 2. Preparing dev-pi-v1 image and ActorTemplate\n'
+if [[ -z "${DEV_PI_IMAGE}" ]]; then
+  DEV_PI_IMAGE="$(push_image images/dev-pi/Dockerfile sandbox-dev-pi)"
+fi
+printf '   image: %s\n' "${DEV_PI_IMAGE}"
+
+tmp_tpl="$(mktemp)"
+sed "s|\${SANDBOX_IMAGE}|${DEV_PI_IMAGE}|g" "${root}/deploy/templates/dev-pi-v1.yaml" >"${tmp_tpl}"
+if kind_ate get actor-template dev-pi-v1 -a c8-poc >/dev/null 2>&1; then
+  kind_ate delete actor-template dev-pi-v1 -a c8-poc >/dev/null
+fi
+kind_ate create actor-template -f "${tmp_tpl}" >/dev/null
+printf '   registered ActorTemplate dev-pi-v1 in atespace c8-poc\n'
+
+printf '== 3. Merging pi-github-ro posture into camunda-connectors\n'
+current_postures="$(kind_k -n camunda get deploy camunda-connectors -o json |
+  jq -r '.spec.template.spec.containers[0].env[]? | select(.name=="CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES") | .value' || true)"
+[[ -n "${current_postures}" ]] || current_postures='{}'
+merged_postures="$(jq -c -s '.[0] * .[1]' <<<"${current_postures}" "${root}/examples/slack-tag/posture-pi-github-ro.json")"
+kind_k -n camunda set env deploy/camunda-connectors "CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES=${merged_postures}" >/dev/null
+kind_k -n camunda rollout status deploy/camunda-connectors --timeout=180s >/dev/null
+
+printf '== 4. Deploying slack-tag.bpmn and slack-pr-approval.form\n'
+kind_k -n camunda port-forward svc/camunda-zeebe-gateway "${port}:8080" >/dev/null 2>&1 &
+pf_pid=$!
+for _ in $(seq 1 30); do curl -fsS "${api}/v2/topology" >/dev/null 2>&1 && break; sleep 1; done
+curl -fsS -X POST "${api}/v2/deployments" \
+  -F "resources=@${root}/examples/slack-tag/slack-tag.bpmn" \
+  -F "resources=@${root}/examples/slack-tag/slack-pr-approval.form" >/dev/null
+
+printf '\nDone! Next steps:\n'
+printf '  1. Ensure camunda-connectors has secrets SLACK_BOT_TOKEN and GITHUB_WRITE_TOKEN.\n'
+printf '  2. Port-forward connectors inbound webhooks:\n'
+printf '       kubectl --kubeconfig %s --context %s -n camunda port-forward svc/camunda-connectors 8080:8080\n' "${KUBECONFIG_FILE}" "${KUBE_CONTEXT}"
+printf '  3. Start socket-bridge:\n'
+printf '       cd examples/slack-tag/socket-bridge && \\\n'
+printf '       SLACK_APP_TOKEN="xapp-..." SLACK_SIGNING_SECRET="..." \\\n'
+printf '       WEBHOOK_MENTION_URL="http://localhost:8080/inbound/slack-tag-mention" \\\n'
+printf '       WEBHOOK_REPLY_URL="http://localhost:8080/inbound/slack-tag-reply" \\\n'
+printf '       WEBHOOK_APPROVAL_URL="http://localhost:8080/inbound/slack-tag-approval" \\\n'
+printf '       go run .\n'
+printf '  4. Tag @camunda-tag in Slack.\n'

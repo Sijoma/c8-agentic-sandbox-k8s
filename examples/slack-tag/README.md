@@ -30,26 +30,19 @@ sandbox**.
 The BPMN uses **Camunda Inbound Webhooks** so the exact same process works on public Kubernetes/GKE clusters (Slack
 posts straight to Camunda) and locally on `kind` (using the tiny `socket-bridge` forwarder).
 
-1. **Build and load the `dev-pi` image** (or pull `ghcr.io/sijoma/c8-agentic-sandbox-k8s/sandbox-dev-pi:main` once CI
-   publishes it):
+1. **Deploy the image, template, posture, BPMN, and form to `kind` in one step:**
    ```sh
-   docker build -f images/dev-pi/Dockerfile -t sandbox-dev-pi:local .
+   hack/slack-tag-kind --kubeconfig /tmp/c8-kind.kubeconfig --context kind-kind
    ```
-   Register `deploy/templates/dev-pi-v1.yaml` with `kubectl ate create actor-template` (replacing `${SANDBOX_IMAGE}`
-   with the image digest).
+   *(Pass `--image ghcr.io/sijoma/c8-agentic-sandbox-k8s/sandbox-dev-pi:main` to skip building locally once published.)*
 
-2. **Configure the `pi-github-ro` posture** on your connectors runtime by merging `posture-pi-github-ro.json` into
-   `CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES`, and create the `c8-sandbox-credentials/openrouter` Secret for `atenet-egress`.
-
-3. **Set Camunda connector secrets** on the connectors runtime:
+2. **Set Camunda connector secrets** on the connectors runtime:
    - `SLACK_BOT_TOKEN` (`xoxb-...`)
    - `GITHUB_WRITE_TOKEN` (fine-grained PAT scoped to the repos you want PRs opened on — never mounted into Substrate)
 
-4. **Create a Slack App** from `slack-app-manifest.yaml` and install it to your workspace.
+3. **Create the `camunda-tag` Slack App** from `slack-app-manifest.yaml` and install it to your workspace.
 
-5. **Deploy the BPMN & form** (`slack-tag.bpmn` and `slack-pr-approval.form`) to Camunda 8.10.
-
-6. **Start the local Socket Mode forwarder** pointing at your `kind` connectors inbound webhook URLs:
+4. **Start the local Socket Mode forwarder** pointing at your `kind` connectors inbound webhook URLs:
    ```sh
    cd examples/slack-tag/socket-bridge
    SLACK_APP_TOKEN="xapp-..." \
@@ -60,7 +53,7 @@ posts straight to Camunda) and locally on `kind` (using the tiny `socket-bridge`
    go run .
    ```
 
-7. **Tag `@sandbox-bot` in a Slack channel** with a coding or data task.
+5. **Tag `@camunda-tag` in a Slack channel** with a coding or data task.
 
 ## Running on a cluster with public ingress (GKE / cloud K8s)
 

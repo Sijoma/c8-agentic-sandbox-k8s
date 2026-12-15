@@ -55,13 +55,30 @@
           <zeebe:property name="inbound.context" value="slack-tag-mention" />
           <zeebe:property name="inbound.verificationExpression" value="=if request.body.type = &quot;url_verification&quot; then {status: 200, body: {challenge: request.body.challenge}} else null" />
           <zeebe:property name="inbound.activationCondition" value="=request.body.event.type = &quot;app_mention&quot; and request.body.event.bot_id = null" />
-          <zeebe:property name="inbound.variableMapping" value="={channel: request.body.event.channel, threadTs: request.body.event.ts, threadKey: request.body.event.channel + &quot;:&quot; + request.body.event.ts, sessionId: replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), requestKey: &quot;slack-tag-&quot; + replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), promptText: request.body.event.text, senderUser: request.body.event.user, sandboxHandle: null, continuations: 0}" />
+          <zeebe:property name="inbound.variableMapping" value="={channel: request.body.event.channel, threadTs: request.body.event.ts, threadKey: request.body.event.channel + &quot;:&quot; + request.body.event.ts, sessionId: replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), requestKey: &quot;slack-tag-&quot; + replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), promptText: request.body.event.text, senderUser: request.body.event.user, sandboxHandle: null, continuations: 0, allowedChannels: [], allowedUsers: [], allowedRepos: []}" />
         </zeebe:properties>
       </bpmn:extensionElements>
-      <bpmn:outgoing>f_start_turn</bpmn:outgoing>
+      <bpmn:outgoing>f_start_allowlist</bpmn:outgoing>
     </bpmn:startEvent>
 
-    <bpmn:sequenceFlow id="f_start_turn" sourceRef="start_mention" targetRef="run_pi_turn" />
+    <bpmn:sequenceFlow id="f_start_allowlist" sourceRef="start_mention" targetRef="gw_allowlist" />
+
+    <!-- 1b. Guardrail: check optional channel and user allowlists before touching any sandbox -->
+    <bpmn:exclusiveGateway id="gw_allowlist" name="Allowed channel &amp; user?" default="f_unauthorized">
+      <bpmn:incoming>f_start_allowlist</bpmn:incoming>
+      <bpmn:outgoing>f_start_turn</bpmn:outgoing>
+      <bpmn:outgoing>f_unauthorized</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="f_start_turn" name="Allowed" sourceRef="gw_allowlist" targetRef="run_pi_turn">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=(count(allowedChannels) = 0 or list contains(allowedChannels, channel)) and (count(allowedUsers) = 0 or list contains(allowedUsers, senderUser))</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="f_unauthorized" name="Denied" sourceRef="gw_allowlist" targetRef="end_unauthorized" />
+
+    <bpmn:endEvent id="end_unauthorized" name="Ignored (not allowlisted)">
+      <bpmn:incoming>f_unauthorized</bpmn:incoming>
+    </bpmn:endEvent>
 
     <!-- 2. Run one pi turn inside the Substrate sandbox (posture: pi-github-ro) -->
     <bpmn:serviceTask id="run_pi_turn" name="Run pi turn in sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
@@ -223,8 +240,8 @@
     </bpmn:exclusiveGateway>
 
     <!-- 7. Out-of-sandbox GitHub Git Data API push (write token never enters Substrate) -->
-    <bpmn:sequenceFlow id="f_pr_approved" name="Approve" sourceRef="gw_pr_decision" targetRef="gh_get_ref">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=prDecision = "approve"</bpmn:conditionExpression>
+    <bpmn:sequenceFlow id="f_pr_approved" name="Approve (repo allowed)" sourceRef="gw_pr_decision" targetRef="gh_get_ref">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=prDecision = "approve" and (count(allowedRepos) = 0 or list contains(allowedRepos, prProposal.owner + "/" + prProposal.repo))</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
 
     <bpmn:serviceTask id="gh_get_ref" name="GitHub: Get base ref">
@@ -405,7 +422,9 @@
 
   <bpmndi:BPMNDiagram id="diagram">
     <bpmndi:BPMNPlane id="plane" bpmnElement="slack-tag-agent">
-      <bpmndi:BPMNShape id="start_mention_di" bpmnElement="start_mention"><dc:Bounds x="152" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="start_mention_di" bpmnElement="start_mention"><dc:Bounds x="80" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_allowlist_di" bpmnElement="gw_allowlist" isMarkerVisible="true"><dc:Bounds x="155" y="195" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_unauthorized_di" bpmnElement="end_unauthorized"><dc:Bounds x="162" y="322" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="run_pi_turn_di" bpmnElement="run_pi_turn"><dc:Bounds x="250" y="180" width="120" height="80" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="gw_timeout_di" bpmnElement="gw_timeout" isMarkerVisible="true"><dc:Bounds x="425" y="195" width="50" height="50" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="post_continuing_di" bpmnElement="post_continuing"><dc:Bounds x="390" y="60" width="120" height="80" /></bpmndi:BPMNShape>

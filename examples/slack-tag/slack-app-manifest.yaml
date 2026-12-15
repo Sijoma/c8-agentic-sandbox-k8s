@@ -1,10 +1,10 @@
 display_information:
-  name: Camunda Sandbox Bot
+  name: camunda-tag
   description: Coding and analysis agent running in isolated Agent Substrate sandboxes, orchestrated by Camunda 8.
   background_color: "#0f172a"
 features:
   bot_user:
-    display_name: sandbox-bot
+    display_name: camunda-tag
     always_online: true
 oauth_config:
   scopes:
