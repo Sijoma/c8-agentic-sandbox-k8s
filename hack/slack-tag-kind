@@ -62,7 +62,7 @@ printf '== 3. Merging pi-github-ro posture into camunda-connectors\n'
 current_postures="$(kind_k -n camunda get deploy camunda-connectors -o json |
   jq -r '.spec.template.spec.containers[0].env[]? | select(.name=="CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES") | .value' || true)"
 [[ -n "${current_postures}" ]] || current_postures='{}'
-merged_postures="$(jq -c -s '.[0] * .[1]' <<<"${current_postures}" "${root}/examples/slack-tag/posture-pi-github-ro.json")"
+merged_postures="$(jq -c -s '.[0] * .[1]' - "${root}/examples/slack-tag/posture-pi-github-ro.json" <<<"${current_postures}")"
 kind_k -n camunda set env deploy/camunda-connectors "CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES=${merged_postures}" >/dev/null
 kind_k -n camunda rollout status deploy/camunda-connectors --timeout=180s >/dev/null
 
