@@ -53,9 +53,10 @@
           <zeebe:property name="inbound.type" value="io.camunda:webhook:1" />
           <zeebe:property name="inbound.subtype" value="ConfigurableInboundWebhook" />
           <zeebe:property name="inbound.context" value="slack-tag-mention" />
+          <zeebe:property name="inbound.shouldValidateHmac" value="disabled" />
           <zeebe:property name="inbound.verificationExpression" value="=if request.body.type = &quot;url_verification&quot; then {status: 200, body: {challenge: request.body.challenge}} else null" />
-          <zeebe:property name="inbound.activationCondition" value="=request.body.event.type = &quot;app_mention&quot; and request.body.event.bot_id = null" />
-          <zeebe:property name="inbound.variableMapping" value="={channel: request.body.event.channel, threadTs: request.body.event.ts, threadKey: request.body.event.channel + &quot;:&quot; + request.body.event.ts, sessionId: replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), requestKey: &quot;slack-tag-&quot; + replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), promptText: request.body.event.text, senderUser: request.body.event.user, sandboxHandle: null, continuations: 0, allowedChannels: [], allowedUsers: [], allowedRepos: []}" />
+          <zeebe:property name="activationCondition" value="=request.body.event.type = &quot;app_mention&quot; and request.body.event.bot_id = null" />
+          <zeebe:property name="resultExpression" value="={channel: request.body.event.channel, threadTs: request.body.event.ts, threadKey: request.body.event.channel + &quot;:&quot; + request.body.event.ts, sessionId: replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), requestKey: &quot;slack-tag-&quot; + replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), promptText: request.body.event.text, senderUser: request.body.event.user, sandboxHandle: null, continuations: 0, allowedChannels: [], allowedUsers: [], allowedRepos: []}" />
         </zeebe:properties>
       </bpmn:extensionElements>
       <bpmn:outgoing>f_start_allowlist</bpmn:outgoing>
@@ -221,8 +222,9 @@
           <zeebe:property name="inbound.type" value="io.camunda:webhook:1" />
           <zeebe:property name="inbound.subtype" value="ConfigurableInboundWebhook" />
           <zeebe:property name="inbound.context" value="slack-tag-approval" />
-          <zeebe:property name="inbound.correlationKeyExpression" value="=request.body.threadKey" />
-          <zeebe:property name="inbound.variableMapping" value="={prDecision: request.body.decision, prReviewerNote: &quot;Decided in Slack by &lt;@&quot; + request.body.user + &quot;&gt;&quot;}" />
+          <zeebe:property name="inbound.shouldValidateHmac" value="disabled" />
+          <zeebe:property name="correlationKeyExpression" value="=request.body.threadKey" />
+          <zeebe:property name="resultExpression" value="={prDecision: request.body.decision, prReviewerNote: &quot;Decided in Slack by &lt;@&quot; + request.body.user + &quot;&gt;&quot;}" />
         </zeebe:properties>
       </bpmn:extensionElements>
       <bpmn:outgoing>f_slack_decision</bpmn:outgoing>
@@ -371,9 +373,10 @@
           <zeebe:property name="inbound.type" value="io.camunda:webhook:1" />
           <zeebe:property name="inbound.subtype" value="ConfigurableInboundWebhook" />
           <zeebe:property name="inbound.context" value="slack-tag-reply" />
-          <zeebe:property name="inbound.correlationKeyExpression" value="=request.body.event.channel + &quot;:&quot; + request.body.event.thread_ts" />
-          <zeebe:property name="inbound.activationCondition" value="=request.body.event.bot_id = null and request.body.event.thread_ts != null" />
-          <zeebe:property name="inbound.variableMapping" value="={promptText: request.body.event.text, senderUser: request.body.event.user, continuations: 0}" />
+          <zeebe:property name="inbound.shouldValidateHmac" value="disabled" />
+          <zeebe:property name="correlationKeyExpression" value="=request.body.event.channel + &quot;:&quot; + request.body.event.thread_ts" />
+          <zeebe:property name="activationCondition" value="=request.body.event.bot_id = null and request.body.event.thread_ts != null" />
+          <zeebe:property name="resultExpression" value="={promptText: request.body.event.text, senderUser: request.body.event.user, continuations: 0}" />
         </zeebe:properties>
       </bpmn:extensionElements>
       <bpmn:incoming>f_wait_reply</bpmn:incoming>
