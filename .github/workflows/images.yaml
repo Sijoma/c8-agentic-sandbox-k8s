@@ -80,6 +80,9 @@ jobs:
           # The coding sandbox with pi, git, ripgrep, Python 3.12, Node.js, and Go (examples/slack-tag).
           - image: sandbox-dev-pi
             dockerfile: images/dev-pi/Dockerfile
+          # Slack Socket Mode -> Camunda Inbound Webhook bridge (examples/slack-tag).
+          - image: slack-socket-bridge
+            dockerfile: examples/slack-tag/socket-bridge/Dockerfile
           # The Substrate install as a Job in the cluster (deploy/gke/installer-job.yaml). It installs the
           # images of its own commit.
           - image: substrate-installer
