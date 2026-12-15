@@ -74,9 +74,10 @@ jobs:
         include:
           - image: sandbox-py312
             dockerfile: images/py312/Dockerfile
-          # The sandbox with pandas, matplotlib and openpyxl, for the agent demos.
+          # The sandbox with pandas, matplotlib and openpyxl, for the agent demos: a stage of the same Dockerfile.
           - image: sandbox-py312-data
-            dockerfile: images/py312-data/Dockerfile
+            dockerfile: images/py312/Dockerfile
+            target: data
           # The coding sandbox with pi, git, ripgrep, Python 3.12, Node.js, and Go (examples/slack-tag).
           - image: sandbox-dev-pi
             dockerfile: images/dev-pi/Dockerfile
@@ -90,18 +91,23 @@ jobs:
             build-args: IMAGES_TAG=sha-${{ github.sha }}
           - image: sandbox-controller
             dockerfile: controller/Dockerfile
+          # The connector's jar alone, for an init container beside Camunda's unchanged connectors runtime image.
+          - image: connector-jar
+            dockerfile: images/connector-jar/Dockerfile
+            maven: -DskipTests package
           # The two connectors runtimes are built on Camunda's images (camunda/connectors-bundle, camunda/connectors),
-          # which keep Camunda's license terms. CI builds them to test the Dockerfiles and never publishes them:
+          # which keep Camunda's license terms. CI builds them to test the Dockerfiles and never publishes them
+          # (test_only; an unset field is null, which GitHub's expressions treat as equal to false):
           # build them yourself (the kind scripts do), and use them under Camunda's terms.
           - image: connectors-substrate
             dockerfile: images/connectors-bundle/Dockerfile
             maven: -DskipTests package
-            publish: false
+            test_only: true
           # The plain connectors runtime with only the sandbox connector, beside a cluster's own runtime.
           - image: connectors-sandbox
             dockerfile: images/connectors-sandbox/Dockerfile
             maven: -DskipTests package
-            publish: false
+            test_only: true
           # The M2 conformance runner (test/conformance), run as a Job in the cluster.
           - image: conformance
             dockerfile: test/conformance/Dockerfile
@@ -138,10 +144,12 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
           build-args: ${{ matrix.build-args }}
-          push: ${{ matrix.publish != false && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+          push: ${{ !matrix.test_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+

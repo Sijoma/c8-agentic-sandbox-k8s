@@ -9,7 +9,7 @@ to show what Camunda makes possible around an agent, not the best analysis.
 | --- | --- |
 | Camunda | 8.10.13, connectors runtime `connectors-bundle:8.10.11` with this connector |
 | Model | `openai/gpt-oss-120b` through `eu.openrouter.ai` (the only strong tool model the workspace allows) |
-| Sandbox | template `py312-data-v1` (`images/py312-data`: py312 with pandas, matplotlib, openpyxl), posture `none` |
+| Sandbox | template `py312-data-v1` (`images/py312`, target `data`: py312 with pandas, matplotlib, openpyxl), posture `none` |
 | Instance | `2251799813722143` |
 
 ## Run

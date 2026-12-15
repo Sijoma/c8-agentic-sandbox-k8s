@@ -513,8 +513,7 @@ c8-agentic-sandbox-k8s/
   connector/            Java connector (Maven), element template under element-templates/, vendored Substrate proto
   sandboxd/             Go server
   controller/           Go controller
-  images/py312/         Sandbox image: sandboxd and Python
-  images/py312-data/    Sandbox image with pandas, matplotlib and openpyxl
+  images/py312/         Sandbox images: sandboxd and Python; target data adds pandas, matplotlib and openpyxl
   images/connectors-bundle/   Camunda connectors runtime with this connector
   images/connectors-sandbox/  The plain runtime with only this connector
   images/substrate-installer/ The install as a Job (deploy/gke)
