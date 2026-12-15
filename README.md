@@ -105,6 +105,23 @@ the visibility of a new package by hand); the GKE install uses them.
 On GKE, [`deploy/gke/install.sh`](deploy/gke/install.sh) installs Substrate and the platform on a cluster with the
 pod-certificate APIs and a sandbox node pool ([SPEC.md section 3.2](SPEC.md#32-a-managed-cluster-gke)).
 
+## Attach a Camunda cluster
+
+One Substrate install can serve several Camunda clusters. `hack/cluster-slot` gives one cluster a slot of its own
+(ADR 0009): an atespace, a connectors runtime with the cluster's client, and a sandbox controller, beside the cluster's
+own connectors runtime, which keeps its jobs. It needs a kubeconfig for the cluster that runs Substrate and a client
+env file for the Camunda cluster (`CAMUNDA_REST_ADDRESS`, `CAMUNDA_GRPC_ADDRESS` and an OIDC client of it); a platform
+that manages Camunda clusters usually has a command that writes one.
+
+```sh
+hack/cluster-slot attach --kubeconfig <file> --context <ctx> --cluster <id> --client-env-file <file>  # sandbox runtime
+hack/cluster-slot start  --kubeconfig <file> --context <ctx> --cluster <id>          # smoke test, no model needed
+hack/cluster-slot attach ... --runtime demo --secrets-file <file with OPENROUTER_API_KEY>
+hack/cluster-slot start  ... --process review                                         # the bookings review
+hack/cluster-slot attach ... --runtime slack-tag --secrets-file <file>                 # examples/slack-tag
+hack/cluster-slot detach --kubeconfig <file> --context <ctx> --cluster <id>
+```
+
 ## License
 
 [Apache License 2.0](LICENSE); third-party material in [NOTICE](NOTICE). The vendored Substrate API
