@@ -43,9 +43,10 @@ export PI_TELEMETRY=0
 PROVIDER="${PI_PROVIDER:-openrouter}"
 
 if [[ -n "${PI_BASE_URL:-}" ]]; then
-  mkdir -p "${HOME:-/root}/.pi/agent"
+  AGENT_DIR="${PI_CODING_AGENT_DIR:-${HOME:-/root}/.pi/agent}"
+  mkdir -p "$AGENT_DIR"
   jq -n --arg p "$PROVIDER" --arg url "$PI_BASE_URL" \
-    '{providers: {($p): {baseUrl: $url}}}' > "${HOME:-/root}/.pi/agent/models.json"
+    '{providers: {($p): {baseUrl: $url}}}' > "$AGENT_DIR/models.json"
 fi
 
 exec pi \
