@@ -28,7 +28,7 @@ containers:
   - name: PI_PROVIDER
     value: openrouter
   - name: PI_MODEL
-    value: anthropic/claude-sonnet-4.5
+    value: openai/gpt-oss-120b
   securityContext:
     capabilities:
       drop:
