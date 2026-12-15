@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Child process invoked by the AI Agent's open_draft_pr tool:
+  1. Exports changed/added/deleted text + binary files from the thread's Substrate sandbox via export-pr-tree.
+  2. Calls publish-github-pr to push a branch and open a GitHub Draft PR using Camunda's GitHub App auth.
+  3. Returns prResult ({ok, prUrl, draft, diffSummary} or {ok: false, error}) to the AI Agent.
+-->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="export-and-publish-pr-definitions"
+                  targetNamespace="http://camunda.org/examples/slack-tag"
+                  exporter="Camunda Modeler"
+                  exporterVersion="5.30.0"
+                  modeler:executionPlatform="Camunda Cloud"
+                  modeler:executionPlatformVersion="8.10.0">
+
+  <bpmn:process id="export-and-publish-pr" name="Export from Sandbox &amp; Open GitHub PR" isExecutable="true">
+    <bpmn:startEvent id="start_ep" name="Open PR requested">
+      <bpmn:outgoing>f_ep0</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f_ep0" sourceRef="start_ep" targetRef="ep_export_tree" />
+
+    <bpmn:serviceTask id="ep_export_tree" name="Export git changes from sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="2" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, handle: sandboxHandle, timeout: &quot;PT30S&quot;, command: &quot;export-pr-tree --repo-dir '&quot; + replace(repoDir, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --owner '&quot; + replace(owner, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --repo '&quot; + replace(repo, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --base-branch '&quot; + replace(if baseBranch != null and baseBranch != &quot;&quot; then baseBranch else &quot;main&quot;, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --branch-name '&quot; + replace(branchName, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --commit-message '&quot; + replace(if commitMessage != null and commitMessage != &quot;&quot; then commitMessage else prTitle, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --pr-title '&quot; + replace(prTitle, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --pr-body '&quot; + replace(prBody, &quot;'&quot;, &quot;'\\''&quot;) + &quot;'&quot;}" target="data.toolCall" />
+          <zeebe:input source="pi-github-ro" target="data.posture" />
+          <zeebe:output source="=if exportResult.status = &quot;ok&quot; and exportResult.result.exitCode = 0 then put(from json(exportResult.result.output), &quot;draft&quot;, if draft != null then draft else true) else {hasPr: false, error: if exportResult.result != null and exportResult.result.output != null then exportResult.result.output else string(exportResult.status)}" target="prProposal" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="exportResult" />
+          <zeebe:header key="retryBackoff" value="PT5S" />
+        </zeebe:taskHeaders>
+        <zeebe:properties>
+          <zeebe:property name="sandboxMode" value="standalone" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_ep0</bpmn:incoming>
+      <bpmn:outgoing>f_ep1</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_ep1" sourceRef="ep_export_tree" targetRef="gw_ep_ok" />
+
+    <bpmn:exclusiveGateway id="gw_ep_ok" name="Export succeeded?" default="f_ep_err">
+      <bpmn:incoming>f_ep1</bpmn:incoming>
+      <bpmn:outgoing>f_ep_pub</bpmn:outgoing>
+      <bpmn:outgoing>f_ep_err</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="f_ep_pub" name="Yes" sourceRef="gw_ep_ok" targetRef="ep_publish_pr">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=prProposal.hasPr = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:callActivity id="ep_publish_pr" name="Publish GitHub PR">
+      <bpmn:extensionElements>
+        <zeebe:calledElement processId="publish-github-pr" propagateAllChildVariables="false" />
+        <zeebe:ioMapping>
+          <zeebe:input source="=prProposal" target="prProposal" />
+          <zeebe:output source="={ok: true, prUrl: prUrl, draft: prProposal.draft, diffSummary: prProposal.diffSummary}" target="prResult" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_ep_pub</bpmn:incoming>
+      <bpmn:outgoing>f_ep_done</bpmn:outgoing>
+    </bpmn:callActivity>
+    <bpmn:sequenceFlow id="f_ep_done" sourceRef="ep_publish_pr" targetRef="end_ep_ok" />
+
+    <bpmn:endEvent id="end_ep_ok" name="PR opened">
+      <bpmn:incoming>f_ep_done</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="f_ep_err" name="No" sourceRef="gw_ep_ok" targetRef="end_ep_err" />
+    <bpmn:endEvent id="end_ep_err" name="Export failed">
+      <bpmn:extensionElements>
+        <zeebe:ioMapping>
+          <zeebe:output source="={ok: false, error: prProposal.error}" target="prResult" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_ep_err</bpmn:incoming>
+    </bpmn:endEvent>
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="ep_diagram">
+    <bpmndi:BPMNPlane id="ep_plane" bpmnElement="export-and-publish-pr">
+      <bpmndi:BPMNShape id="start_ep_di" bpmnElement="start_ep"><dc:Bounds x="80" y="102" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ep_export_tree_di" bpmnElement="ep_export_tree"><dc:Bounds x="165" y="80" width="130" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_ep_ok_di" bpmnElement="gw_ep_ok" isMarkerVisible="true"><dc:Bounds x="345" y="95" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ep_publish_pr_di" bpmnElement="ep_publish_pr"><dc:Bounds x="450" y="80" width="130" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_ep_ok_di" bpmnElement="end_ep_ok"><dc:Bounds x="632" y="102" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_ep_err_di" bpmnElement="end_ep_err"><dc:Bounds x="352" y="212" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f_ep0_di" bpmnElement="f_ep0"><di:waypoint x="116" y="120" /><di:waypoint x="165" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_ep1_di" bpmnElement="f_ep1"><di:waypoint x="295" y="120" /><di:waypoint x="345" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_ep_pub_di" bpmnElement="f_ep_pub"><di:waypoint x="395" y="120" /><di:waypoint x="450" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_ep_done_di" bpmnElement="f_ep_done"><di:waypoint x="580" y="120" /><di:waypoint x="632" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_ep_err_di" bpmnElement="f_ep_err"><di:waypoint x="370" y="145" /><di:waypoint x="370" y="212" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

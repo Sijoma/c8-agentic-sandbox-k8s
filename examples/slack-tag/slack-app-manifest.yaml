@@ -1,0 +1,32 @@
+display_information:
+  name: camunda-tag
+  description: Coding and analysis agent running in isolated Agent Substrate sandboxes, orchestrated by Camunda 8.
+  background_color: "#0f172a"
+features:
+  bot_user:
+    display_name: camunda-tag
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - channels:history
+      - groups:history
+      - im:history
+      - chat:write
+      - files:write
+settings:
+  event_subscriptions:
+    # For public clusters (GKE/K8s with ingress), set request_url to your Camunda Inbound Webhook URL
+    # and turn socket_mode_enabled to false. For local kind, leave socket_mode_enabled true and run
+    # examples/slack-tag/socket-bridge.
+    bot_events:
+      - app_mention
+      - message.channels
+      - message.groups
+      - message.im
+  interactivity:
+    is_enabled: true
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

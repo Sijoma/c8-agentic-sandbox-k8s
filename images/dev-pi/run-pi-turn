@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Runs one non-interactive pi coding-agent turn inside the sandbox.
+# Reads the user prompt from /workspace/.turn-prompt.txt so untrusted Slack text
+# is never interpolated into a shell command.
+set -euo pipefail
+
+if [[ $# -lt 1 ]]; then
+  echo "usage: run-pi-turn <session-id> [--continue]" >&2
+  exit 2
+fi
+
+SESSION_ID="$1"
+CONTINUE="${2:-}"
+
+if [[ ! "$SESSION_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "invalid session id" >&2
+  exit 2
+fi
+
+mkdir -p /workspace/.pi-sessions /workspace/out
+
+if [[ "$CONTINUE" == "--continue" ]]; then
+  PROMPT="Continue from where you left off and finish the task."
+else
+  PROMPT_FILE="/workspace/.turn-prompt.txt"
+  if [[ ! -f "$PROMPT_FILE" ]]; then
+    echo "missing $PROMPT_FILE" >&2
+    exit 2
+  fi
+  PROMPT="$(cat "$PROMPT_FILE")"
+fi
+
+SYSTEM_PROMPT="You are a coding and data-analysis assistant invoked from a Slack thread inside an isolated Linux sandbox (/workspace). \
+Files in /workspace persist between replies. \
+You have git, rg, fd, jq, Python 3.12 (pandas, matplotlib, pytest), Node.js, and Go. \
+You can clone public GitHub repositories (or private ones if configured) over HTTPS, inspect code, edit files, and run tests. \
+You do NOT push directly to GitHub from the sandbox — the outer Camunda workflow owns PR publishing after human approval. \
+When the user asks to open a Pull Request, make the edits in the cloned repo (leave them uncommitted in the working tree, or committed on a new branch) \
+and write /workspace/out/pr-request.json with keys: repoDir, owner, repo, baseBranch, branchName, commitMessage, prTitle, prBody. \
+Then briefly tell the user that you prepared the PR proposal and Camunda will post Approve/Reject buttons in this Slack thread to open the PR automatically. Do NOT tell them to run git push manually. \
+Keep your final Slack reply concise and clear."
+
+export PI_TELEMETRY=0
+PROVIDER="${PI_PROVIDER:-openrouter}"
+
+if [[ -n "${PI_BASE_URL:-}" ]]; then
+  AGENT_DIR="${PI_CODING_AGENT_DIR:-${HOME:-/root}/.pi/agent}"
+  mkdir -p "$AGENT_DIR"
+  jq -n --arg p "$PROVIDER" --arg url "$PI_BASE_URL" \
+    '{providers: {($p): {baseUrl: $url}}}' > "$AGENT_DIR/models.json"
+fi
+
+exec pi \
+  --print \
+  --offline \
+  --session "/workspace/.pi-sessions/${SESSION_ID}.jsonl" \
+  --provider "$PROVIDER" \
+  --model "${PI_MODEL:-openai/gpt-oss-120b}" \
+  --append-system-prompt "$SYSTEM_PROMPT" \
+  "$PROMPT"

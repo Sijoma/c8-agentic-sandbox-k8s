@@ -1,0 +1,403 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Slack-tag AI coding agent (examples/slack-tag/README.md):
+  One Slack thread = one Camunda 8.10 process instance, orchestrated by Camunda's AI Agent Ad-Hoc Subprocess.
+
+  Flow:
+  1. Mention @camunda-tag in Slack -> Camunda Inbound Webhook starts the process (on kind, socket-bridge forwards
+     Socket Mode envelopes; on a cluster with public ingress, Slack posts directly).
+  2. Guardrail checks optional channel/user allowlists.
+  3. Camunda AI Agent Ad-Hoc Subprocess (io.camunda.agenticai:aiagent:subprocess:2) orchestrates 4 BPMN tools:
+     - run_coding_agent: runs pi inside an isolated dev-pi-v1 Substrate gVisor sandbox (posture: pi-github-ro; zero
+       GitHub write credentials inside the sandbox; hibernates after 30 s idle).
+     - open_draft_pr: calls export-and-publish-pr -> publish-github-pr to export git changes (text + binary blobs) and
+       open a GitHub Draft PR using Camunda's built-in createGithubAppInstallationToken.
+     - list_accessible_repos & read_github: read GitHub via Camunda's GitHub App.
+  4. Post the AI Agent's responseText to the Slack thread.
+  5. Event-Based Gateway waits for either the next Slack thread reply (resuming the same agent context and hibernated
+     sandbox in <1 s) or an inactivity timer (PT30M) -> terminate sandbox (if created).
+-->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+  xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0"
+  xmlns:color="http://www.omg.org/spec/BPMN/non-normative/color/1.0"
+  id="slack-tag-definitions"
+  targetNamespace="http://bpmn.io/schema/bpmn"
+  exporter="hand-written"
+  exporterVersion="1"
+  modeler:executionPlatform="Camunda Cloud"
+  modeler:executionPlatformVersion="8.10.0">
+
+  <bpmn:message id="msg_slack_reply" name="slack-tag-reply">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=threadKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmn:process id="slack-tag-agent" name="Slack-tag AI Agent (Camunda AI Agent + Substrate + GitHub)" isExecutable="true">
+    <!-- 1. Trigger: Slack app_mention via Camunda Inbound Webhook -->
+    <bpmn:startEvent id="start_mention" name="Slack @mention">
+      <bpmn:extensionElements>
+        <zeebe:properties>
+          <zeebe:property name="inbound.type" value="io.camunda:webhook:1" />
+          <zeebe:property name="inbound.subtype" value="ConfigurableInboundWebhook" />
+          <zeebe:property name="inbound.context" value="slack-tag-mention" />
+          <zeebe:property name="inbound.shouldValidateHmac" value="disabled" />
+          <zeebe:property name="inbound.verificationExpression" value="=if request.body.type = &quot;url_verification&quot; then {status: 200, body: {challenge: request.body.challenge}} else null" />
+          <zeebe:property name="activationCondition" value="=request.body.event.type = &quot;app_mention&quot; and request.body.event.bot_id = null" />
+          <zeebe:property name="resultExpression" value="={channel: request.body.event.channel, threadTs: if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts, threadKey: request.body.event.channel + &quot;:&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), sessionId: replace(request.body.event.channel + &quot;-&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), &quot;\\.&quot;, &quot;-&quot;), requestKey: &quot;slack-tag-&quot; + replace(request.body.event.channel + &quot;-&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), &quot;\\.&quot;, &quot;-&quot;), promptText: request.body.event.text, senderUser: request.body.event.user, sandboxHandle: null, agent: null, allowedChannels: [], allowedUsers: []}" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f_start_allowlist</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:sequenceFlow id="f_start_allowlist" sourceRef="start_mention" targetRef="gw_allowlist" />
+
+    <!-- 1b. Guardrail: check optional channel and user allowlists -->
+    <bpmn:exclusiveGateway id="gw_allowlist" name="Allowed channel &amp; user?" default="f_unauthorized">
+      <bpmn:incoming>f_start_allowlist</bpmn:incoming>
+      <bpmn:outgoing>f_start_agent</bpmn:outgoing>
+      <bpmn:outgoing>f_unauthorized</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="f_start_agent" name="Allowed" sourceRef="gw_allowlist" targetRef="agent">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=(count(allowedChannels) = 0 or list contains(allowedChannels, channel)) and (count(allowedUsers) = 0 or list contains(allowedUsers, senderUser))</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="f_unauthorized" name="Denied" sourceRef="gw_allowlist" targetRef="end_unauthorized" />
+
+    <bpmn:endEvent id="end_unauthorized" name="Ignored (not allowlisted)">
+      <bpmn:incoming>f_unauthorized</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- 2. Hybrid Camunda AI Agent Ad-Hoc Subprocess with 4 BPMN tools -->
+    <bpmn:adHocSubProcess id="agent" name="Camunda AI Agent" zeebe:modelerTemplate="io.camunda.connectors.agenticai.ai-agent-subprocess.v2" zeebe:modelerTemplateVersion="1">
+      <bpmn:documentation>Orchestrates coding in the isolated Substrate gVisor sandbox and GitHub operations via Camunda's GitHub App.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:adHoc outputCollection="toolCallResults" outputElement="={&#10;  id: toolCall._meta.id,&#10;  name: toolCall._meta.name,&#10;  content: toolCallResult,&#10;  completedAt: now()&#10;}" />
+        <zeebe:taskDefinition type="io.camunda.agenticai:aiagent:subprocess:2" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="openai" target="provider.type" />
+          <zeebe:input source="completions" target="provider.openai.api.type" />
+          <zeebe:input source="custom" target="provider.openai.backend.type" />
+          <zeebe:input source="https://eu.openrouter.ai/api/v1" target="provider.openai.backend.custom.endpoint" />
+          <zeebe:input source="apiKey" target="provider.openai.backend.custom.authentication.type" />
+          <zeebe:input source="{{secrets.OPENROUTER_API_KEY}}" target="provider.openai.backend.custom.authentication.apiKey" />
+          <zeebe:input source="openai/gpt-oss-120b" target="provider.openai.model.model" />
+          <zeebe:input source="modelDefault" target="provider.openai.api.completions.effort" />
+          <zeebe:input source="=&quot;You are @camunda-tag, a coding assistant in Slack orchestrated by Camunda 8. You have four tools: 1) list_accessible_repos: lists every GitHub repository your GitHub App can access (call this whenever asked which repos you can access or to verify exact owner/repo/default_branch). 2) read_github: read-only GET requests against GitHub REST API (issues, PRs, comments, files). 3) run_coding_agent: runs pi inside an isolated gVisor Substrate sandbox (/workspace, persistent across turns) to clone public repos, read/edit files, generate assets, and run tests. The sandbox intentionally has NO GitHub write credentials. 4) open_draft_pr: exports the git changes from the sandbox and opens a real GitHub Draft Pull Request using Camunda's GitHub App. Whenever the user asks you to make a PR (or asks for a code change to be opened as a PR), first use run_coding_agent to clone/edit the repo in /workspace/&lt;repo&gt;, then IMMEDIATELY call open_draft_pr yourself with the exact repoDir, owner, repo, baseBranch, a unique branchName, commitMessage, prTitle, and prBody. Never tell the user you cannot open PRs or ask them to push manually. Reply concisely in Slack formatting and always include the live PR URL when you open one.&quot;" target="data.systemPrompt.prompt" />
+          <zeebe:input source="=promptText" target="data.userPrompt.prompt" />
+          <zeebe:input source="=[]" target="data.userPrompt.documents" />
+          <zeebe:input source="=if agent != null then agent.context else null" target="agentContext" />
+          <zeebe:input source="in-process" target="data.memory.storage.type" />
+          <zeebe:input source="=40" target="data.memory.contextWindowSize" />
+          <zeebe:input source="=15" target="data.limits.maxModelCalls" />
+          <zeebe:input source="WAIT_FOR_TOOL_CALL_RESULTS" target="data.events.behavior" />
+          <zeebe:input source="text" target="data.response.format.type" />
+          <zeebe:input source="=false" target="data.response.format.parseJson" />
+          <zeebe:input source="=false" target="data.response.includeAssistantMessage" />
+          <zeebe:input source="=true" target="data.response.includeAgentContext" />
+          <zeebe:input target="agent" />
+          <zeebe:output source="=agent" target="agent" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="elementTemplateVersion" value="1" />
+          <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.ai-agent-subprocess.v2" />
+          <zeebe:header key="retryBackoff" value="PT5S" />
+        </zeebe:taskHeaders>
+        <zeebe:properties>
+          <zeebe:property name="io.camunda.agenticai.toolContainer" value="true" />
+        </zeebe:properties>
+        <zeebe:agentDefinition agentType="aiAgentSubProcess" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_start_agent</bpmn:incoming>
+      <bpmn:incoming>f_reply_loop</bpmn:incoming>
+      <bpmn:outgoing>f_agent_reply</bpmn:outgoing>
+
+      <!-- Tool 1: Run coding agent (pi) inside Substrate gVisor sandbox -->
+      <bpmn:serviceTask id="run_coding_agent" name="run_coding_agent" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+        <bpmn:documentation>Runs the pi coding agent inside the persistent gVisor Substrate sandbox (/workspace) to clone repos, inspect code, edit files, generate images, and run tests. Returns pi's output.</bpmn:documentation>
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="2" />
+          <zeebe:ioMapping>
+            <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, handle: sandboxHandle, timeout: &quot;PT4M&quot;, command: &quot;printf '%s' '&quot; + replace(fromAi(toolCall.task, &quot;Detailed coding instruction for pi in /workspace (include repo URL to clone if not yet cloned, and exact edits/tests to run)&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;' &gt; /workspace/.turn-prompt.txt &amp;&amp; run-pi-turn &quot; + sessionId}" target="data.toolCall" />
+            <zeebe:input source="pi-github-ro" target="data.posture" />
+            <zeebe:output source="=toolCallResult" target="toolCallResult" />
+            <zeebe:output source="=if toolCallResult.handle != null then toolCallResult.handle else sandboxHandle" target="sandboxHandle" />
+          </zeebe:ioMapping>
+          <zeebe:taskHeaders>
+            <zeebe:header key="resultVariable" value="toolCallResult" />
+            <zeebe:header key="retryBackoff" value="PT10S" />
+          </zeebe:taskHeaders>
+          <zeebe:properties>
+            <zeebe:property name="sandboxMode" value="standalone" />
+          </zeebe:properties>
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+
+      <!-- Tool 2: Export git changes from sandbox & open GitHub Draft PR -->
+      <bpmn:callActivity id="open_draft_pr" name="open_draft_pr">
+        <bpmn:documentation>Exports changed/added/deleted text and binary files from the sandbox git repository and opens a GitHub Draft Pull Request via Camunda's GitHub App. Returns {ok, prUrl, draft, diffSummary}.</bpmn:documentation>
+        <bpmn:extensionElements>
+          <zeebe:calledElement processId="export-and-publish-pr" propagateAllChildVariables="false" />
+          <zeebe:ioMapping>
+            <zeebe:input source="=requestKey" target="requestKey" />
+            <zeebe:input source="=sandboxHandle" target="sandboxHandle" />
+            <zeebe:input source="=fromAi(toolCall.repoDir, &quot;Absolute path of the cloned git repository in the sandbox, e.g. /workspace/c8-agentic-sandbox-k8s&quot;)" target="repoDir" />
+            <zeebe:input source="=fromAi(toolCall.owner, &quot;GitHub repository owner, e.g. Sijoma&quot;)" target="owner" />
+            <zeebe:input source="=fromAi(toolCall.repo, &quot;GitHub repository name, e.g. c8-agentic-sandbox-k8s&quot;)" target="repo" />
+            <zeebe:input source="=fromAi(toolCall.baseBranch, &quot;Target base branch, e.g. main&quot;)" target="baseBranch" />
+            <zeebe:input source="=fromAi(toolCall.branchName, &quot;Unique new branch name to create on GitHub, e.g. feat/add-icon&quot;)" target="branchName" />
+            <zeebe:input source="=fromAi(toolCall.commitMessage, &quot;Commit message for the PR commit&quot;)" target="commitMessage" />
+            <zeebe:input source="=fromAi(toolCall.prTitle, &quot;Pull request title&quot;)" target="prTitle" />
+            <zeebe:input source="=fromAi(toolCall.prBody, &quot;Pull request description in Markdown&quot;)" target="prBody" />
+            <zeebe:input source="=true" target="draft" />
+            <zeebe:output source="=prResult" target="toolCallResult" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+      </bpmn:callActivity>
+
+      <!-- Tool 3: List GitHub repositories accessible to Camunda's GitHub App -->
+      <bpmn:serviceTask id="list_accessible_repos" name="list_accessible_repos">
+        <bpmn:documentation>Lists all GitHub repositories installed on Camunda's GitHub App (full_name, default_branch, private). Use this when asked which repos you can access.</bpmn:documentation>
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="io.camunda:http-json:1" retries="2" />
+          <zeebe:taskHeaders>
+            <zeebe:header key="resultExpression" value="={toolCallResult: for r in response.body.repositories return {full_name: r.full_name, default_branch: r.default_branch, private: r.private}}" />
+          </zeebe:taskHeaders>
+          <zeebe:ioMapping>
+            <zeebe:input source="GET" target="method" />
+            <zeebe:input source="https://api.github.com/installation/repositories?per_page=50" target="url" />
+            <zeebe:input source="bearer" target="authentication.type" />
+            <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
+            <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+
+      <!-- Tool 4: Read-only GitHub REST API -->
+      <bpmn:serviceTask id="read_github" name="read_github">
+        <bpmn:documentation>Performs a read-only GET request against the GitHub REST API (e.g. repos/OWNER/REPO/pulls, repos/OWNER/REPO/issues) using Camunda's GitHub App.</bpmn:documentation>
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="io.camunda:http-json:1" retries="2" />
+          <zeebe:taskHeaders>
+            <zeebe:header key="resultExpression" value="={toolCallResult: response.body}" />
+          </zeebe:taskHeaders>
+          <zeebe:ioMapping>
+            <zeebe:input source="GET" target="method" />
+            <zeebe:input source="=&quot;https://api.github.com/&quot; + fromAi(toolCall.path, &quot;GitHub REST API path without leading slash, e.g. repos/Sijoma/c8-agentic-sandbox-k8s/pulls&quot;)" target="url" />
+            <zeebe:input source="bearer" target="authentication.type" />
+            <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
+            <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+    </bpmn:adHocSubProcess>
+
+    <bpmn:sequenceFlow id="f_agent_reply" sourceRef="agent" targetRef="post_slack_reply" />
+
+    <!-- 3. Post the AI Agent's response to the Slack thread -->
+    <bpmn:serviceTask id="post_slack_reply" name="Post reply to Slack thread">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.postMessage" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, thread_ts: threadTs, text: if agent != null and agent.responseText != null and agent.responseText != &quot;&quot; then agent.responseText else &quot;Done.&quot;}" target="body" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_agent_reply</bpmn:incoming>
+      <bpmn:outgoing>f_reply_wait</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_reply_wait" sourceRef="post_slack_reply" targetRef="gw_wait" />
+
+    <!-- 4. Wait for next Slack thread reply (sandbox hibernates at 30 s idle, resumes in <1 s) or inactivity timeout -->
+    <bpmn:eventBasedGateway id="gw_wait" name="Wait for reply or idle timeout">
+      <bpmn:incoming>f_reply_wait</bpmn:incoming>
+      <bpmn:outgoing>f_wait_reply</bpmn:outgoing>
+      <bpmn:outgoing>f_wait_timer</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+
+    <bpmn:sequenceFlow id="f_wait_reply" sourceRef="gw_wait" targetRef="catch_slack_reply" />
+
+    <bpmn:intermediateCatchEvent id="catch_slack_reply" name="Thread reply received">
+      <bpmn:extensionElements>
+        <zeebe:properties>
+          <zeebe:property name="inbound.type" value="io.camunda:webhook:1" />
+          <zeebe:property name="inbound.subtype" value="ConfigurableInboundWebhook" />
+          <zeebe:property name="inbound.context" value="slack-tag-reply" />
+          <zeebe:property name="inbound.shouldValidateHmac" value="disabled" />
+          <zeebe:property name="correlationKeyExpression" value="=request.body.event.channel + &quot;:&quot; + request.body.event.thread_ts" />
+          <zeebe:property name="activationCondition" value="=request.body.event.bot_id = null and request.body.event.thread_ts != null" />
+          <zeebe:property name="resultExpression" value="={promptText: request.body.event.text, senderUser: request.body.event.user}" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_wait_reply</bpmn:incoming>
+      <bpmn:outgoing>f_reply_loop</bpmn:outgoing>
+      <bpmn:messageEventDefinition messageRef="msg_slack_reply" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:sequenceFlow id="f_reply_loop" sourceRef="catch_slack_reply" targetRef="agent" />
+
+    <bpmn:sequenceFlow id="f_wait_timer" sourceRef="gw_wait" targetRef="catch_idle_timer" />
+
+    <bpmn:intermediateCatchEvent id="catch_idle_timer" name="30 min idle">
+      <bpmn:incoming>f_wait_timer</bpmn:incoming>
+      <bpmn:outgoing>f_timer_gw</bpmn:outgoing>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT30M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:sequenceFlow id="f_timer_gw" sourceRef="catch_idle_timer" targetRef="gw_has_sandbox" />
+
+    <bpmn:exclusiveGateway id="gw_has_sandbox" name="Sandbox created?" default="f_no_sandbox">
+      <bpmn:incoming>f_timer_gw</bpmn:incoming>
+      <bpmn:outgoing>f_do_terminate</bpmn:outgoing>
+      <bpmn:outgoing>f_no_sandbox</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="f_do_terminate" name="Yes" sourceRef="gw_has_sandbox" targetRef="terminate_sandbox">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=sandboxHandle != null</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="f_no_sandbox" name="No" sourceRef="gw_has_sandbox" targetRef="end_session" />
+
+    <bpmn:serviceTask id="terminate_sandbox" name="Terminate sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &quot;terminate&quot;, handle: sandboxHandle}" target="data.toolCall" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="terminated" />
+          <zeebe:header key="retryBackoff" value="PT10S" />
+        </zeebe:taskHeaders>
+        <zeebe:properties>
+          <zeebe:property name="sandboxMode" value="standalone" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_do_terminate</bpmn:incoming>
+      <bpmn:outgoing>f_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_end" sourceRef="terminate_sandbox" targetRef="end_session" />
+
+    <bpmn:endEvent id="end_session" name="Thread closed">
+      <bpmn:incoming>f_end</bpmn:incoming>
+      <bpmn:incoming>f_no_sandbox</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:textAnnotation id="note_sandbox">
+      <bpmn:text>Isolated gVisor sandbox (Substrate)
+Zero secrets • Hibernates after 30s idle</bpmn:text>
+    </bpmn:textAnnotation>
+    <bpmn:association id="assoc_sandbox" sourceRef="run_coding_agent" targetRef="note_sandbox" />
+
+    <bpmn:textAnnotation id="note_github">
+      <bpmn:text>GitHub App auth stays in Camunda
+Sandbox can never push directly</bpmn:text>
+    </bpmn:textAnnotation>
+    <bpmn:association id="assoc_github" sourceRef="open_draft_pr" targetRef="note_github" />
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="slack-tag-agent">
+      <!-- Slack entry (purple) -->
+      <bpmndi:BPMNShape id="start_mention_di" bpmnElement="start_mention" bioc:stroke="#5b176d" bioc:fill="#e1bee7" color:background-color="#e1bee7" color:border-color="#5b176d">
+        <dc:Bounds x="82" y="232" width="36" height="36" />
+      </bpmndi:BPMNShape>
+
+      <!-- Allowlist guardrail -->
+      <bpmndi:BPMNShape id="gw_allowlist_di" bpmnElement="gw_allowlist" isMarkerVisible="true" bioc:stroke="#455a64" bioc:fill="#eceff1" color:background-color="#eceff1" color:border-color="#455a64">
+        <dc:Bounds x="165" y="225" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_unauthorized_di" bpmnElement="end_unauthorized" bioc:stroke="#831311" bioc:fill="#ffcdd2" color:background-color="#ffcdd2" color:border-color="#831311">
+        <dc:Bounds x="172" y="362" width="36" height="36" />
+      </bpmndi:BPMNShape>
+
+      <!-- Camunda AI Agent Ad-Hoc Subprocess (soft blue) with 2x2 tool grid -->
+      <bpmndi:BPMNShape id="agent_di" bpmnElement="agent" isExpanded="true" bioc:stroke="#0d4372" bioc:fill="#f0f7ff" color:background-color="#f0f7ff" color:border-color="#0d4372">
+        <dc:Bounds x="270" y="100" width="420" height="300" />
+      </bpmndi:BPMNShape>
+
+      <!-- Top-left: Isolated gVisor sandbox (amber) -->
+      <bpmndi:BPMNShape id="run_coding_agent_di" bpmnElement="run_coding_agent" bioc:stroke="#6b3c00" bioc:fill="#ffe0b2" color:background-color="#ffe0b2" color:border-color="#6b3c00">
+        <dc:Bounds x="305" y="150" width="155" height="80" />
+      </bpmndi:BPMNShape>
+
+      <!-- Top-right: GitHub Draft PR Call Activity (emerald) -->
+      <bpmndi:BPMNShape id="open_draft_pr_di" bpmnElement="open_draft_pr" bioc:stroke="#205022" bioc:fill="#c8e6c9" color:background-color="#c8e6c9" color:border-color="#205022">
+        <dc:Bounds x="495" y="150" width="155" height="80" />
+      </bpmndi:BPMNShape>
+
+      <!-- Bottom-left: List Accessible Repos (emerald) -->
+      <bpmndi:BPMNShape id="list_accessible_repos_di" bpmnElement="list_accessible_repos" bioc:stroke="#205022" bioc:fill="#e8f5e9" color:background-color="#e8f5e9" color:border-color="#205022">
+        <dc:Bounds x="305" y="275" width="155" height="80" />
+      </bpmndi:BPMNShape>
+
+      <!-- Bottom-right: Read GitHub API (emerald) -->
+      <bpmndi:BPMNShape id="read_github_di" bpmnElement="read_github" bioc:stroke="#205022" bioc:fill="#e8f5e9" color:background-color="#e8f5e9" color:border-color="#205022">
+        <dc:Bounds x="495" y="275" width="155" height="80" />
+      </bpmndi:BPMNShape>
+
+      <!-- Security-boundary annotations -->
+      <bpmndi:BPMNShape id="note_sandbox_di" bpmnElement="note_sandbox" bioc:stroke="#6b3c00" bioc:fill="#fff8e1" color:background-color="#fff8e1" color:border-color="#6b3c00">
+        <dc:Bounds x="270" y="435" width="210" height="45" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="note_github_di" bpmnElement="note_github" bioc:stroke="#205022" bioc:fill="#f1f8e9" color:background-color="#f1f8e9" color:border-color="#205022">
+        <dc:Bounds x="500" y="435" width="210" height="45" />
+      </bpmndi:BPMNShape>
+
+      <!-- Slack reply & conversation loop (purple) -->
+      <bpmndi:BPMNShape id="post_slack_reply_di" bpmnElement="post_slack_reply" bioc:stroke="#5b176d" bioc:fill="#f3e5f5" color:background-color="#f3e5f5" color:border-color="#5b176d">
+        <dc:Bounds x="750" y="210" width="130" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_wait_di" bpmnElement="gw_wait" bioc:stroke="#455a64" bioc:fill="#eceff1" color:background-color="#eceff1" color:border-color="#455a64">
+        <dc:Bounds x="935" y="225" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="catch_slack_reply_di" bpmnElement="catch_slack_reply" bioc:stroke="#5b176d" bioc:fill="#e1bee7" color:background-color="#e1bee7" color:border-color="#5b176d">
+        <dc:Bounds x="942" y="72" width="36" height="36" />
+      </bpmndi:BPMNShape>
+
+      <!-- Idle cleanup (slate + amber terminate) -->
+      <bpmndi:BPMNShape id="catch_idle_timer_di" bpmnElement="catch_idle_timer" bioc:stroke="#455a64" bioc:fill="#eceff1" color:background-color="#eceff1" color:border-color="#455a64">
+        <dc:Bounds x="1042" y="232" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_has_sandbox_di" bpmnElement="gw_has_sandbox" isMarkerVisible="true" bioc:stroke="#455a64" bioc:fill="#eceff1" color:background-color="#eceff1" color:border-color="#455a64">
+        <dc:Bounds x="1125" y="225" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="terminate_sandbox_di" bpmnElement="terminate_sandbox" bioc:stroke="#6b3c00" bioc:fill="#ffe0b2" color:background-color="#ffe0b2" color:border-color="#6b3c00">
+        <dc:Bounds x="1230" y="210" width="130" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_session_di" bpmnElement="end_session" bioc:stroke="#455a64" bioc:fill="#cfd8dc" color:background-color="#cfd8dc" color:border-color="#455a64">
+        <dc:Bounds x="1412" y="232" width="36" height="36" />
+      </bpmndi:BPMNShape>
+
+      <!-- Sequence flows -->
+      <bpmndi:BPMNEdge id="f_start_allowlist_di" bpmnElement="f_start_allowlist"><di:waypoint x="118" y="250" /><di:waypoint x="165" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_start_agent_di" bpmnElement="f_start_agent"><di:waypoint x="215" y="250" /><di:waypoint x="270" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_unauthorized_di" bpmnElement="f_unauthorized"><di:waypoint x="190" y="275" /><di:waypoint x="190" y="362" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_agent_reply_di" bpmnElement="f_agent_reply"><di:waypoint x="690" y="250" /><di:waypoint x="750" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_wait_di" bpmnElement="f_reply_wait"><di:waypoint x="880" y="250" /><di:waypoint x="935" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_reply_di" bpmnElement="f_wait_reply"><di:waypoint x="960" y="225" /><di:waypoint x="960" y="108" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_loop_di" bpmnElement="f_reply_loop"><di:waypoint x="942" y="90" /><di:waypoint x="480" y="90" /><di:waypoint x="480" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_timer_di" bpmnElement="f_wait_timer"><di:waypoint x="985" y="250" /><di:waypoint x="1042" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_timer_gw_di" bpmnElement="f_timer_gw"><di:waypoint x="1078" y="250" /><di:waypoint x="1125" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_do_terminate_di" bpmnElement="f_do_terminate"><di:waypoint x="1175" y="250" /><di:waypoint x="1230" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_no_sandbox_di" bpmnElement="f_no_sandbox"><di:waypoint x="1150" y="275" /><di:waypoint x="1150" y="340" /><di:waypoint x="1430" y="340" /><di:waypoint x="1430" y="268" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_end_di" bpmnElement="f_end"><di:waypoint x="1360" y="250" /><di:waypoint x="1412" y="250" /></bpmndi:BPMNEdge>
+
+      <!-- Annotation associations (routed cleanly around lower tools) -->
+      <bpmndi:BPMNEdge id="assoc_sandbox_di" bpmnElement="assoc_sandbox"><di:waypoint x="305" y="190" /><di:waypoint x="285" y="190" /><di:waypoint x="285" y="435" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="assoc_github_di" bpmnElement="assoc_github"><di:waypoint x="650" y="190" /><di:waypoint x="670" y="190" /><di:waypoint x="670" y="435" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
