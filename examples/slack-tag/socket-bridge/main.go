@@ -75,7 +75,21 @@ type routeDecision struct {
 	body      []byte
 }
 
-func routeEnvelope(cfg config, env envelope) (*routeDecision, error) {
+type router struct {
+	cfg     config
+	threads map[string]bool
+	seenMsg map[string]bool
+}
+
+func newRouter(cfg config) *router {
+	return &router{
+		cfg:     cfg,
+		threads: make(map[string]bool),
+		seenMsg: make(map[string]bool),
+	}
+}
+
+func (r *router) route(env envelope) (*routeDecision, error) {
 	switch env.Type {
 	case "events_api":
 		var w eventWrapper
@@ -85,11 +99,27 @@ func routeEnvelope(cfg config, env envelope) (*routeDecision, error) {
 		if w.Event.BotID != "" || w.Event.Subtype == "bot_message" {
 			return nil, nil
 		}
-		if w.Event.Type == "app_mention" && w.Event.ThreadTS == "" {
-			return &routeDecision{targetURL: cfg.mentionURL, body: env.Payload}, nil
+		msgKey := w.Event.Channel + ":" + w.Event.TS
+		if w.Event.TS != "" && r.seenMsg[msgKey] {
+			return nil, nil
 		}
-		if (w.Event.Type == "message" || w.Event.Type == "app_mention") && w.Event.ThreadTS != "" {
-			return &routeDecision{targetURL: cfg.replyURL, body: env.Payload}, nil
+		threadTS := w.Event.ThreadTS
+		if threadTS == "" {
+			threadTS = w.Event.TS
+		}
+		threadKey := w.Event.Channel + ":" + threadTS
+
+		if w.Event.Type == "app_mention" {
+			r.seenMsg[msgKey] = true
+			if !r.threads[threadKey] {
+				r.threads[threadKey] = true
+				return &routeDecision{targetURL: r.cfg.mentionURL, body: env.Payload}, nil
+			}
+			return &routeDecision{targetURL: r.cfg.replyURL, body: env.Payload}, nil
+		}
+		if w.Event.Type == "message" && w.Event.ThreadTS != "" && r.threads[threadKey] {
+			r.seenMsg[msgKey] = true
+			return &routeDecision{targetURL: r.cfg.replyURL, body: env.Payload}, nil
 		}
 		return nil, nil
 
@@ -119,7 +149,7 @@ func routeEnvelope(cfg config, env envelope) (*routeDecision, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &routeDecision{targetURL: cfg.approvalURL, body: normalized}, nil
+		return &routeDecision{targetURL: r.cfg.approvalURL, body: normalized}, nil
 
 	default:
 		return nil, nil
@@ -184,8 +214,8 @@ func openSocketURL(ctx context.Context, client *http.Client, appToken string) (s
 	return out.URL, nil
 }
 
-func runOnce(ctx context.Context, client *http.Client, cfg config) error {
-	wsURL, err := openSocketURL(ctx, client, cfg.appToken)
+func runOnce(ctx context.Context, client *http.Client, r *router) error {
+	wsURL, err := openSocketURL(ctx, client, r.cfg.appToken)
 	if err != nil {
 		return err
 	}
@@ -222,7 +252,7 @@ func runOnce(ctx context.Context, client *http.Client, cfg config) error {
 		if env.Type == "disconnect" {
 			return errors.New("slack requested reconnect")
 		}
-		decision, err := routeEnvelope(cfg, env)
+		decision, err := r.route(env)
 		if err != nil {
 			log.Printf("route error (%s): %v", env.Type, err)
 			continue
@@ -231,7 +261,7 @@ func runOnce(ctx context.Context, client *http.Client, cfg config) error {
 			go func(d *routeDecision, kind string) {
 				fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 				defer cancel()
-				if err := forward(fctx, client, cfg.signingSecret, d); err != nil {
+				if err := forward(fctx, client, r.cfg.signingSecret, d); err != nil {
 					log.Printf("forward error (%s): %v", kind, err)
 				}
 			}(decision, env.Type)
@@ -262,8 +292,9 @@ func main() {
 	defer stop()
 
 	client := &http.Client{Timeout: 20 * time.Second}
+	r := newRouter(cfg)
 	for {
-		if err := runOnce(ctx, client, cfg); err != nil {
+		if err := runOnce(ctx, client, r); err != nil {
 			if ctx.Err() != nil {
 				return
 			}

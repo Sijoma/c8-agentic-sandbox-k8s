@@ -16,39 +16,59 @@ func TestRouteEnvelope(t *testing.T) {
 	}
 
 	t.Run("top-level app_mention goes to mention webhook", func(t *testing.T) {
+		r := newRouter(cfg)
 		env := envelope{
 			Type:    "events_api",
 			Payload: json.RawMessage(`{"event":{"type":"app_mention","channel":"C1","user":"U1","ts":"100.1","text":"hi"}}`),
 		}
-		got, err := routeEnvelope(cfg, env)
+		got, err := r.route(env)
 		if err != nil || got == nil || got.targetURL != cfg.mentionURL {
 			t.Fatalf("got (%v, %v), want %s", got, err, cfg.mentionURL)
 		}
 	})
 
-	t.Run("thread reply goes to reply webhook", func(t *testing.T) {
-		env := envelope{
+	t.Run("first app_mention inside an existing thread starts a session and deduplicates message event", func(t *testing.T) {
+		r := newRouter(cfg)
+		mention := envelope{
 			Type:    "events_api",
-			Payload: json.RawMessage(`{"event":{"type":"message","channel":"C1","user":"U1","ts":"100.2","thread_ts":"100.1","text":"follow up"}}`),
+			Payload: json.RawMessage(`{"event":{"type":"app_mention","channel":"C1","user":"U1","ts":"100.2","thread_ts":"100.1","text":"@camunda-tag fix it"}}`),
 		}
-		got, err := routeEnvelope(cfg, env)
+		got, err := r.route(mention)
+		if err != nil || got == nil || got.targetURL != cfg.mentionURL {
+			t.Fatalf("first mention in thread: got (%v, %v), want %s", got, err, cfg.mentionURL)
+		}
+		dupMsg := envelope{
+			Type:    "events_api",
+			Payload: json.RawMessage(`{"event":{"type":"message","channel":"C1","user":"U1","ts":"100.2","thread_ts":"100.1","text":"@camunda-tag fix it"}}`),
+		}
+		got, err = r.route(dupMsg)
+		if err != nil || got != nil {
+			t.Fatalf("duplicate message event should be ignored, got (%v, %v)", got, err)
+		}
+		reply := envelope{
+			Type:    "events_api",
+			Payload: json.RawMessage(`{"event":{"type":"message","channel":"C1","user":"U1","ts":"100.3","thread_ts":"100.1","text":"follow up"}}`),
+		}
+		got, err = r.route(reply)
 		if err != nil || got == nil || got.targetURL != cfg.replyURL {
-			t.Fatalf("got (%v, %v), want %s", got, err, cfg.replyURL)
+			t.Fatalf("follow-up reply: got (%v, %v), want %s", got, err, cfg.replyURL)
 		}
 	})
 
 	t.Run("bot messages are ignored", func(t *testing.T) {
+		r := newRouter(cfg)
 		env := envelope{
 			Type:    "events_api",
 			Payload: json.RawMessage(`{"event":{"type":"message","bot_id":"B1","channel":"C1","ts":"100.3","thread_ts":"100.1"}}`),
 		}
-		got, err := routeEnvelope(cfg, env)
+		got, err := r.route(env)
 		if err != nil || got != nil {
 			t.Fatalf("got (%v, %v), want nil", got, err)
 		}
 	})
 
 	t.Run("interactive approve normalizes payload", func(t *testing.T) {
+		r := newRouter(cfg)
 		env := envelope{
 			Type: "interactive",
 			Payload: json.RawMessage(`{
@@ -58,7 +78,7 @@ func TestRouteEnvelope(t *testing.T) {
 				"actions":[{"action_id":"pr_approve","value":"approve"}]
 			}`),
 		}
-		got, err := routeEnvelope(cfg, env)
+		got, err := r.route(env)
 		if err != nil || got == nil || got.targetURL != cfg.approvalURL {
 			t.Fatalf("got (%v, %v), want %s", got, err, cfg.approvalURL)
 		}
