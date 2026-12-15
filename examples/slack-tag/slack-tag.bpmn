@@ -450,6 +450,34 @@
       <bpmndi:BPMNShape id="catch_idle_timer_di" bpmnElement="catch_idle_timer"><dc:Bounds x="2422" y="202" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="terminate_sandbox_di" bpmnElement="terminate_sandbox"><dc:Bounds x="2510" y="180" width="120" height="80" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="end_session_di" bpmnElement="end_session"><dc:Bounds x="2682" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f_start_allowlist_di" bpmnElement="f_start_allowlist"><di:waypoint x="116" y="220" /><di:waypoint x="155" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_start_turn_di" bpmnElement="f_start_turn"><di:waypoint x="205" y="220" /><di:waypoint x="250" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_unauthorized_di" bpmnElement="f_unauthorized"><di:waypoint x="180" y="245" /><di:waypoint x="180" y="322" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_turn_gw_di" bpmnElement="f_turn_gw"><di:waypoint x="370" y="220" /><di:waypoint x="425" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_to_continue_di" bpmnElement="f_to_continue"><di:waypoint x="475" y="220" /><di:waypoint x="432" y="220" /><di:waypoint x="432" y="100" /><di:waypoint x="390" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_continue_loop_di" bpmnElement="f_continue_loop"><di:waypoint x="390" y="100" /><di:waypoint x="310" y="100" /><di:waypoint x="310" y="180" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_to_reply_di" bpmnElement="f_to_reply"><di:waypoint x="475" y="220" /><di:waypoint x="530" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_export_di" bpmnElement="f_reply_export"><di:waypoint x="650" y="220" /><di:waypoint x="700" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_export_gw_di" bpmnElement="f_export_gw"><di:waypoint x="820" y="220" /><di:waypoint x="875" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_no_pr_di" bpmnElement="f_no_pr"><di:waypoint x="925" y="220" /><di:waypoint x="2305" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_has_pr_di" bpmnElement="f_has_pr"><di:waypoint x="900" y="245" /><di:waypoint x="900" y="360" /><di:waypoint x="980" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_prompt_task_di" bpmnElement="f_prompt_task"><di:waypoint x="1100" y="360" /><di:waypoint x="1150" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_tasklist_decision_di" bpmnElement="f_tasklist_decision"><di:waypoint x="1270" y="360" /><di:waypoint x="1325" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_slack_decision_di" bpmnElement="f_slack_decision"><di:waypoint x="1210" y="418" /><di:waypoint x="1210" y="445" /><di:waypoint x="1350" y="445" /><di:waypoint x="1350" y="385" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_pr_approved_di" bpmnElement="f_pr_approved"><di:waypoint x="1375" y="360" /><di:waypoint x="1430" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_1_di" bpmnElement="f_gh_1"><di:waypoint x="1540" y="360" /><di:waypoint x="1570" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_2_di" bpmnElement="f_gh_2"><di:waypoint x="1680" y="360" /><di:waypoint x="1710" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_3_di" bpmnElement="f_gh_3"><di:waypoint x="1820" y="360" /><di:waypoint x="1850" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_4_di" bpmnElement="f_gh_4"><di:waypoint x="1960" y="360" /><di:waypoint x="1990" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_5_di" bpmnElement="f_gh_5"><di:waypoint x="2100" y="360" /><di:waypoint x="2130" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_pr_done_wait_di" bpmnElement="f_pr_done_wait"><di:waypoint x="2240" y="360" /><di:waypoint x="2330" y="360" /><di:waypoint x="2330" y="245" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_pr_rejected_di" bpmnElement="f_pr_rejected"><di:waypoint x="1350" y="385" /><di:waypoint x="1350" y="490" /><di:waypoint x="1430" y="490" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reject_wait_di" bpmnElement="f_reject_wait"><di:waypoint x="1540" y="490" /><di:waypoint x="2330" y="490" /><di:waypoint x="2330" y="245" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_reply_di" bpmnElement="f_wait_reply"><di:waypoint x="2330" y="195" /><di:waypoint x="2330" y="118" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_loop_di" bpmnElement="f_reply_loop"><di:waypoint x="2330" y="82" /><di:waypoint x="2330" y="30" /><di:waypoint x="310" y="30" /><di:waypoint x="310" y="180" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_timer_di" bpmnElement="f_wait_timer"><di:waypoint x="2355" y="220" /><di:waypoint x="2422" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_timer_terminate_di" bpmnElement="f_timer_terminate"><di:waypoint x="2458" y="220" /><di:waypoint x="2510" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_end_di" bpmnElement="f_end"><di:waypoint x="2630" y="220" /><di:waypoint x="2682" y="220" /></bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>
