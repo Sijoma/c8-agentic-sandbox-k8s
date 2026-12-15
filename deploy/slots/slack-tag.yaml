@@ -1,0 +1,83 @@
+# The Slack-tag add-on of a slot (hack/cluster-slot attach --runtime slack-tag), applied beside
+# deploy/slots/cluster-slot.yaml in ${SLOT}:
+# - Namespace ${SLOT}-egress holds only the sandboxes' egress credential (the OpenRouter key), so Substrate's
+#   Kubernetes credential provider never reads ${SLOT}'s Camunda client, Slack or GitHub App secrets;
+# - Service connectors exposes the runtime's inbound webhooks inside the cluster only;
+# - Deployment slack-socket-bridge dials out to Slack Socket Mode and forwards events to those webhooks, so the slot
+#   needs no public ingress or DNS.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${SLOT}-egress
+  labels:
+    app.kubernetes.io/part-of: c8-agent-sandbox
+    camunda.io/zeebe-cluster: ${CLUSTER_ID}
+    camunda.io/egress-for: ${SLOT}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: connectors
+  namespace: ${SLOT}
+  labels:
+    app: connectors
+    camunda.io/zeebe-cluster: ${CLUSTER_ID}
+spec:
+  selector:
+    app: connectors
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: slack-socket-bridge
+  namespace: ${SLOT}
+  labels:
+    app: slack-socket-bridge
+    camunda.io/zeebe-cluster: ${CLUSTER_ID}
+spec:
+  # One replica: Socket Mode delivers each envelope to one active connection.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: slack-socket-bridge
+  template:
+    metadata:
+      labels:
+        app: slack-socket-bridge
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: socket-bridge
+        image: ${BRIDGE_IMAGE}
+        envFrom:
+        - secretRef:
+            name: slack-tag-bridge
+        env:
+        - name: WEBHOOK_MENTION_URL
+          value: http://connectors:8080/inbound/slack-tag-mention
+        - name: WEBHOOK_REPLY_URL
+          value: http://connectors:8080/inbound/slack-tag-reply
+        - name: WEBHOOK_APPROVAL_URL
+          value: http://connectors:8080/inbound/slack-tag-approval
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop: [ALL]

@@ -1,0 +1,267 @@
+# One Camunda cluster's sandbox slot on a shared Substrate install (hack/cluster-slot attach, ADR 0008): everything
+# lives in the slot namespace ${SLOT} (c8-cluster-1 to c8-cluster-4), which the install lets reach Substrate's router
+# (deploy/gke/substrate-install.yaml). The atespace is named after the slot, and only this slot's two ServiceAccounts
+# are its editors. Nothing here touches the Camunda cluster, its own connectors runtime, or other slots.
+#
+# hack/cluster-slot replaces ${SLOT}, ${CLUSTER_ID}, ${CONNECTORS_IMAGE} (Camunda's unchanged connectors runtime),
+# ${CONNECTOR_JAR_IMAGE} (the connector jar, copied into the runtime's /opt/custom by an init container),
+# ${CONTROLLER_IMAGE} and ${TEMPLATE}, and creates beside it: the Secret camunda-client (the client env file),
+# the ConfigMap connectors-env (deploy/slots/connectors-<runtime>.env) and, when needed, the Secret
+# connectors-secrets (connector secrets such as SECRET_OPENROUTER_API_KEY). The ${CAMUNDA_...} placeholders in
+# application.yaml are Spring's, resolved from the Secret camunda-client at start-up.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: connectors
+  namespace: ${SLOT}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sandbox-controller
+  namespace: ${SLOT}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: connectors-config
+  namespace: ${SLOT}
+data:
+  application.yaml: |
+    server:
+      port: 8080
+    management:
+      endpoints:
+        web:
+          exposure:
+            include: health
+      endpoint:
+        health:
+          group:
+            readiness:
+              include:
+              - zeebeClient
+    camunda:
+      client:
+        mode: selfManaged
+        rest-address: ${CAMUNDA_REST_ADDRESS}
+        grpc-address: ${CAMUNDA_GRPC_ADDRESS}
+        # oidc with a client of the cluster; none for a cluster with an unprotected API (kind).
+        auth:
+          method: ${CAMUNDA_CLIENT_AUTH_METHOD:oidc}
+          client-id: ${CAMUNDA_CLIENT_ID:}
+          client-secret: ${CAMUNDA_CLIENT_SECRET:}
+          token-url: ${CAMUNDA_AUTHORIZATION_SERVER_URL:}
+          audience: ${CAMUNDA_TOKEN_AUDIENCE:}
+        worker:
+          defaults:
+            max-jobs-active: 16
+      connector:
+        webhook:
+          enabled: false
+        polling:
+          enabled: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: connectors
+  namespace: ${SLOT}
+  labels:
+    camunda.io/zeebe-cluster: ${CLUSTER_ID}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: connectors
+  template:
+    metadata:
+      labels:
+        app: connectors
+    spec:
+      serviceAccountName: connectors
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      # Copies the sandbox connector's jar into /opt/custom, where Camunda's runtime loads every jar.
+      - name: connector-jar
+        image: ${CONNECTOR_JAR_IMAGE}
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: custom
+          mountPath: /opt/custom
+      containers:
+      - name: connectors
+        image: ${CONNECTORS_IMAGE}
+        envFrom:
+        - secretRef:
+            name: camunda-client
+        - configMapRef:
+            name: connectors-env
+        # Connector secrets of the runtime (SECRET_<NAME>), never reachable by a sandbox; absent for the sandbox runtime.
+        - secretRef:
+            name: connectors-secrets
+            optional: true
+        env:
+        - name: CAMUNDA_CONNECTOR_SUBSTRATE_ATESPACE
+          value: ${SLOT}
+        - name: CAMUNDA_CONNECTOR_SUBSTRATE_TEMPLATE
+          value: ${TEMPLATE}
+        - name: CAMUNDA_CONNECTOR_SUBSTRATE_MAX_SANDBOXES
+          value: "100"
+        - name: CAMUNDA_CONNECTOR_SUBSTRATE_MAX_RUNNING
+          value: "10"
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /actuator/health/readiness
+            port: http
+          initialDelaySeconds: 20
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: config
+          mountPath: /config/application.yaml
+          subPath: application.yaml
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        - name: custom
+          mountPath: /opt/custom
+          readOnly: true
+        - name: substrate-api
+          mountPath: /run/substrate/api
+          readOnly: true
+        - name: substrate-router
+          mountPath: /run/substrate/router
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: connectors-config
+      - name: tmp
+        emptyDir: {}
+      - name: custom
+        emptyDir: {}
+      - name: substrate-api
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: api.ate-system.svc
+              expirationSeconds: 3600
+              path: token
+      - name: substrate-router
+        projected:
+          sources:
+          - podCertificate:
+              signerName: podidentity.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: service-ca.pem
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-controller
+  namespace: ${SLOT}
+spec:
+  # One replica: two would race on the same actors.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sandbox-controller
+  template:
+    metadata:
+      labels:
+        app: sandbox-controller
+    spec:
+      serviceAccountName: sandbox-controller
+      automountServiceAccountToken: false
+      containers:
+      - name: controller
+        image: ${CONTROLLER_IMAGE}
+        args:
+        - --atespaces=${SLOT}
+        - --interval=10s
+        - --idle-timeout=30s
+        - --lifetime=168h
+        - --tombstone-retention=24h
+        ports:
+        - name: metrics
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: metrics
+        resources:
+          requests:
+            cpu: 20m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: api
+          mountPath: /run/substrate/api
+          readOnly: true
+        - name: router
+          mountPath: /run/substrate/router
+          readOnly: true
+      volumes:
+      - name: api
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: api.ate-system.svc
+              expirationSeconds: 3600
+              path: token
+      - name: router
+        projected:
+          sources:
+          - podCertificate:
+              signerName: podidentity.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: service-ca.pem

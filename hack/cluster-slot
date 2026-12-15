@@ -1,0 +1,445 @@
+#!/usr/bin/env bash
+# Attaches one Camunda cluster to a shared Substrate install through a slot, and detaches it again (ADR 0009). A slot
+# is a namespace c8-cluster-<n> with its own atespace, a connectors runtime that works only this cluster's sandbox jobs,
+# and a sandbox controller. Nothing of the Camunda cluster changes, nor of other slots. Works on any Kubernetes cluster
+# with Substrate from deploy/gke/install.sh (which allows the four slots in the router) or kind (--add-to-router).
+#
+# Usage: hack/cluster-slot COMMAND --kubeconfig PATH --context NAME [options]
+#   attach --cluster ID --client-env-file PATH [--runtime sandbox|demo|slack-tag] [--secrets-file PATH]
+#          ID names the Camunda cluster (any label value, for example its UUID). The client env file holds the
+#          cluster's endpoints and a client of it: CAMUNDA_REST_ADDRESS, CAMUNDA_GRPC_ADDRESS and, for OIDC,
+#          CAMUNDA_CLIENT_ID, CAMUNDA_CLIENT_SECRET, CAMUNDA_AUTHORIZATION_SERVER_URL, CAMUNDA_TOKEN_AUDIENCE (a cluster
+#          with an unprotected API sets CAMUNDA_CLIENT_AUTH_METHOD=none instead). Runtimes:
+#            sandbox    only the sandbox connector, on its standard job type (default)
+#            demo       the AI Agent and the sandbox connector on job types of their own; --secrets-file with
+#                       OPENROUTER_API_KEY gives the agent its model
+#            slack-tag  examples/slack-tag: --secrets-file with OPENROUTER_API_KEY, SLACK_BOT_TOKEN, SLACK_APP_TOKEN,
+#                       SLACK_SIGNING_SECRET, GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PRIVATE_KEY_FILE
+#                       (or GITHUB_APP_PRIVATE_KEY); deploys its BPMNs (needs --gateway or a reachable REST address)
+#          --add-to-router allows the slot in Substrate's router when the install does not yet; it restarts the
+#          router, so use it on kind, not on a shared install.
+#   detach --cluster ID      deletes the slot's runtime, sandboxes, templates, atespace and namespace. The client stays:
+#                            revoke it where it was made.
+#   list                     the slots, their clusters and runtimes
+#   start --cluster ID [--process smoke|review]
+#                            smoke (default): the sandbox connector alone (examples/bpmn/m3a-substrate-sandbox.bpmn),
+#                            waits for the result; review: the bookings review of the demo runtime
+#                            (examples/bpmn/agent-review-demo.bpmn), started and left to the agent
+#   watch --cluster ID       the cluster's newest sandboxes and their state, every 3 seconds (Ctrl-C ends)
+# Options: --gateway NAMESPACE/SERVICE[:PORT] reaches the REST API through a port-forward instead of
+# CAMUNDA_REST_ADDRESS (start, and the slack-tag BPMNs); --images-tag TAG (this repository's images, default main);
+# --connector-jar-image, --controller-image, --sandbox-image, --bridge-image and --connectors-image replace images.
+#
+# Needs kubectl, kubectl-ate, jq, curl, envsubst and, for slack-tag, python3. Never prints a secret.
+
+set -Eeuo pipefail
+
+command="${1:-}"
+[[ -n "${command}" ]] && shift || true
+KUBECONFIG_FILE=""
+KUBE_CONTEXT=""
+cluster=""
+client_env_file=""
+runtime="sandbox"
+secrets_file=""
+add_to_router=false
+process="smoke"
+gateway=""
+images_tag="main"
+connectors_image=""
+connector_jar_image=""
+controller_image=""
+sandbox_image=""
+bridge_image=""
+while (($#)); do
+  case "$1" in
+    --kubeconfig) KUBECONFIG_FILE="$2"; shift 2 ;;
+    --context) KUBE_CONTEXT="$2"; shift 2 ;;
+    --cluster) cluster="$2"; shift 2 ;;
+    --client-env-file) client_env_file="$2"; shift 2 ;;
+    --runtime) runtime="$2"; shift 2 ;;
+    --secrets-file) secrets_file="$2"; shift 2 ;;
+    --add-to-router) add_to_router=true; shift ;;
+    --process) process="$2"; shift 2 ;;
+    --gateway) gateway="$2"; shift 2 ;;
+    --images-tag) images_tag="$2"; shift 2 ;;
+    --connectors-image) connectors_image="$2"; shift 2 ;;
+    --connector-jar-image) connector_jar_image="$2"; shift 2 ;;
+    --controller-image) controller_image="$2"; shift 2 ;;
+    --sandbox-image) sandbox_image="$2"; shift 2 ;;
+    --bridge-image) bridge_image="$2"; shift 2 ;;
+    -h | --help) sed -n '2,35p' "$0"; exit 0 ;;
+    *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+case "${command}" in
+  attach | detach | list | start | watch) ;;
+  -h | --help | "") sed -n '2,35p' "$0"; exit 0 ;;
+  *) printf 'error: unknown command %s\n' "${command}" >&2; exit 2 ;;
+esac
+[[ -n "${KUBECONFIG_FILE}" && -n "${KUBE_CONTEXT}" ]] ||
+  { printf 'error: --kubeconfig and --context are required\n' >&2; exit 2; }
+case "${runtime}" in sandbox | demo | slack-tag) ;; *) printf 'error: unknown runtime %s\n' "${runtime}" >&2; exit 2 ;; esac
+case "${process}" in smoke | review) ;; *) printf 'error: unknown process %s\n' "${process}" >&2; exit 2 ;; esac
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=hack/lib/kind.sh
+source "${root}/hack/lib/kind.sh" # kind_k and kind_ate take any cluster through KUBECONFIG_FILE and KUBE_CONTEXT.
+images="ghcr.io/sijoma/c8-agentic-sandbox-k8s"
+# Camunda's connectors runtimes, unchanged; keep them on the connector SDK version of connector/pom.xml.
+camunda_connectors="camunda/connectors:8.10.11"
+camunda_connectors_bundle="camunda/connectors-bundle:8.10.11"
+slots=(1 2 3 4)
+part_of="app.kubernetes.io/part-of=c8-agent-sandbox"
+# The job type of the AI Agent sub-process in the demo and slack-tag runtimes (deploy/slots/connectors-demo.env).
+agent_type="$(sed -n 's/^CONNECTOR_AI_AGENT_SUBPROCESS_TYPE=//p' "${root}/deploy/slots/connectors-demo.env")"
+work="$(mktemp -d)"
+pf_pid=""
+cleanup() {
+  [[ -n "${pf_pid}" ]] && kill "${pf_pid}" 2>/dev/null
+  rm -rf "${work}"
+}
+trap cleanup EXIT
+
+say() { printf '\n== %s\n' "$*"; }
+need_cluster() { [[ -n "${cluster}" ]] || { printf 'error: --cluster ID is required\n' >&2; exit 2; }; }
+
+# slot_of ID prints the slot namespace attached to the cluster, or nothing.
+slot_of() {
+  kind_k get namespace -l "${part_of},camunda.io/zeebe-cluster=$1" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true
+}
+
+# pin_digest ghcr.io/OWNER/REPO:TAG prints ghcr.io/OWNER/REPO@sha256:..., read anonymously from the public registry.
+pin_digest() {
+  local ref="$1" repo tag token digest
+  repo="${ref#ghcr.io/}" && repo="${repo%:*}" && tag="${ref##*:}"
+  token="$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token)"
+  digest="$(curl -fsSI -H "Authorization: Bearer ${token}" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json' \
+    -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json' \
+    "https://ghcr.io/v2/${repo}/manifests/${tag}" | tr -d '\r' | awk -F': ' 'tolower($1) == "docker-content-digest" {print $2}')"
+  [[ "${digest}" == sha256:* ]] || { printf 'error: no digest for %s\n' "${ref}" >&2; return 1; }
+  printf 'ghcr.io/%s@%s\n' "${repo}" "${digest}"
+}
+
+# router_allows SLOT: whether atenet-router admits the slot's two ServiceAccounts.
+router_allows() {
+  local args
+  args="$(kind_k -n ate-system get deploy atenet-router -o json |
+    jq -r '[.spec.template.spec.containers[].args[]? | select(startswith("--ingress-allowed-spiffe-ids="))] | join(",")')"
+  [[ ",${args#--ingress-allowed-spiffe-ids=}," == *",spiffe://cluster.local/ns/$1/sa/connectors,"* &&
+    ",${args#--ingress-allowed-spiffe-ids=}," == *",spiffe://cluster.local/ns/$1/sa/sandbox-controller,"* ]]
+}
+
+# credential_policy add|remove SLOT: lets the slot's atespace read Secrets in ${SLOT}-egress only, in the Kubernetes
+# credential provider's namespace policy, keeping every other atespace's entry. Substrate v1.1.0 reloads it.
+credential_policy() {
+  local action="$1" slot="$2" current updated
+  current="$(kind_k -n ate-system get configmap k8s-credential-provider-namespace-policy \
+    -o jsonpath='{.data.namespace-policy\.yaml}' 2>/dev/null || true)"
+  updated="$(python3 - "${action}" "${slot}" "${slot}-egress" "${current}" <<'PY'
+import sys
+
+action, slot, egress, raw = sys.argv[1:5]
+# The policy is a list of {atespace, allowedNamespaces}; read the block form that this script and the examples write.
+policies, cur = [], None
+for line in raw.splitlines():
+    s = line.strip()
+    if not s or s.startswith("#") or s in ("policies:", "policies: []", "allowedNamespaces:"):
+        continue
+    if s.startswith("- atespace:"):
+        cur = {"atespace": s.split(":", 1)[1].strip(), "allowedNamespaces": []}
+        policies.append(cur)
+    elif s.startswith("- ") and cur is not None:
+        cur["allowedNamespaces"].append(s[2:].strip())
+policies = [p for p in policies if p["atespace"] != slot]
+if action == "add":
+    policies.append({"atespace": slot, "allowedNamespaces": [egress]})
+print("policies:" if policies else "policies: []")
+for p in policies:
+    print(f"- atespace: {p['atespace']}\n  allowedNamespaces:")
+    for ns in p["allowedNamespaces"]:
+        print(f"  - {ns}")
+PY
+)"
+  [[ "${updated}" == "${current}" ]] && return
+  printf '%s\n' "${updated}" >"${work}/namespace-policy.yaml"
+  kind_k -n ate-system create configmap k8s-credential-provider-namespace-policy \
+    --from-file=namespace-policy.yaml="${work}/namespace-policy.yaml" --dry-run=client -o yaml | kind_k apply -f - >/dev/null
+}
+
+# api_init SLOT makes the slot's Camunda REST API reachable: $api is its base URL, and api_curl calls it with the
+# client's token, kept in a mode 0600 file of the temporary directory and never printed. Without OIDC it sends none.
+api=""
+api_init() {
+  local slot="$1" port=18190 rest path token
+  secret_value() { kind_k -n "${slot}" get secret camunda-client -o json | jq -r --arg k "$1" '.data[$k] // "" | @base64d'; }
+  rest="$(secret_value CAMUNDA_REST_ADDRESS)"
+  if [[ -n "${gateway}" ]]; then
+    local ns="${gateway%%/*}" svc="${gateway#*/}" target=8080
+    [[ "${svc}" == *:* ]] && target="${svc##*:}" && svc="${svc%%:*}"
+    kind_k -n "${ns}" port-forward "svc/${svc}" "${port}:${target}" >/dev/null 2>&1 &
+    pf_pid=$!
+    sleep 3
+    # Keep the path of the address: a gateway can serve the API under a prefix.
+    path="${rest#*://}"
+    [[ "${path}" == */* ]] && path="/${path#*/}" || path=""
+    api="http://127.0.0.1:${port}${path%/}"
+  else
+    api="${rest%/}"
+  fi
+  (umask 077 && : >"${work}/auth-header")
+  if [[ "$(secret_value CAMUNDA_CLIENT_AUTH_METHOD)" != none && -n "$(secret_value CAMUNDA_CLIENT_ID)" ]]; then
+    token="$(printf 'grant_type=client_credentials&client_id=%s&client_secret=%s&audience=%s' \
+      "$(secret_value CAMUNDA_CLIENT_ID)" "$(secret_value CAMUNDA_CLIENT_SECRET)" "$(secret_value CAMUNDA_TOKEN_AUDIENCE)" |
+      curl -fsS -d @- "$(secret_value CAMUNDA_AUTHORIZATION_SERVER_URL)" | jq -r .access_token)"
+    printf 'Authorization: Bearer %s\n' "${token}" >"${work}/auth-header"
+  fi
+}
+api_curl() { curl -fsS -H @"${work}/auth-header" "$@"; }
+
+attach() {
+  need_cluster
+  [[ -n "${client_env_file}" && -f "${client_env_file}" ]] ||
+    { printf 'error: --client-env-file PATH is required\n' >&2; exit 2; }
+  grep -q '^CAMUNDA_REST_ADDRESS=' "${client_env_file}" ||
+    { printf 'error: the client env file has no CAMUNDA_REST_ADDRESS\n' >&2; exit 2; }
+  if [[ "${runtime}" == slack-tag ]]; then
+    [[ -n "${secrets_file}" && -f "${secrets_file}" ]] || { printf 'error: slack-tag needs --secrets-file PATH\n' >&2; exit 2; }
+  fi
+  [[ -z "${secrets_file}" || -f "${secrets_file}" ]] || { printf 'error: %s does not exist\n' "${secrets_file}" >&2; exit 2; }
+
+  say "Choosing the slot"
+  kind_k -n ate-system get deploy atenet-router >/dev/null || { printf 'error: no Substrate on this cluster\n' >&2; exit 1; }
+  slot="$(slot_of "${cluster}")"
+  if [[ -z "${slot}" ]]; then
+    for n in "${slots[@]}"; do
+      kind_k get namespace "c8-cluster-${n}" >/dev/null 2>&1 || { slot="c8-cluster-${n}"; break; }
+    done
+    [[ -n "${slot}" ]] || { printf 'error: all %d slots are taken (hack/cluster-slot list)\n' "${#slots[@]}" >&2; exit 1; }
+  fi
+  if ! router_allows "${slot}"; then
+    [[ "${add_to_router}" == true ]] ||
+      { printf 'error: the router does not allow %s; install with deploy/gke/install.sh, or pass --add-to-router (restarts the router)\n' "${slot}" >&2; exit 1; }
+    ensure_router_allows "spiffe://cluster.local/ns/${slot}/sa/connectors"
+    ensure_router_allows "spiffe://cluster.local/ns/${slot}/sa/sandbox-controller"
+  fi
+  kind_k get namespace "${slot}" >/dev/null 2>&1 || kind_k create namespace "${slot}" >/dev/null
+  kind_k label namespace "${slot}" "${part_of}" "camunda.io/zeebe-cluster=${cluster}" ate.dev/api-access=true \
+    "camunda.io/sandbox-runtime=${runtime}" --overwrite >/dev/null
+  printf 'cluster %s -> slot %s (%s runtime)\n' "${cluster}" "${slot}" "${runtime}"
+
+  say "Atespace ${slot} and its two editors"
+  kind_ate get atespace "${slot}" >/dev/null 2>&1 || kind_ate create atespace "${slot}" >/dev/null
+  ensure_editor "${slot}" "user:system:serviceaccount:${slot}:connectors"
+  ensure_editor "${slot}" "user:system:serviceaccount:${slot}:sandbox-controller"
+
+  local template image_name runtime_image memory=""
+  case "${runtime}" in
+    sandbox) template=py312-data-v3 image_name=sandbox-py312-data runtime_image="${camunda_connectors}" ;;
+    demo) template=py312-data-v3 image_name=sandbox-py312-data runtime_image="${camunda_connectors_bundle}" ;;
+    # dev-pi-v1 is sized for kind; a coding agent needs 2 GiB on a cloud cluster.
+    slack-tag) template=dev-pi-v1 image_name=sandbox-dev-pi runtime_image="${camunda_connectors_bundle}" memory=2147483648 ;;
+  esac
+  say "Template ${template}"
+  if ! kind_ate get actor-template "${template}" -a "${slot}" >/dev/null 2>&1; then
+    [[ -n "${sandbox_image}" ]] || sandbox_image="$(pin_digest "${images}/${image_name}:${images_tag}")"
+    # shellcheck disable=SC2016 # envsubst takes the variable name literally
+    SANDBOX_IMAGE="${sandbox_image}" envsubst '${SANDBOX_IMAGE}' <"${root}/deploy/templates/${template}.yaml" |
+      sed -e "s/^  atespace: c8-poc$/  atespace: ${slot}/" \
+        ${memory:+-e "s/memoryBytes: [0-9]*/memoryBytes: ${memory}/"} | kind_ate create actor-template -f - >/dev/null
+  fi
+  local golden=""
+  for _ in $(seq 1 60); do
+    golden="$(kind_ate get actor-template "${template}" -a "${slot}" -o json 2>/dev/null |
+      jq -r '.status.goldenSnapshotStatus.goldenTag.name // empty')"
+    [[ -n "${golden}" ]] && break
+    sleep 10
+  done
+  printf 'golden snapshot: %s\n' "${golden:-NOT READY}"
+
+  say "The cluster's client and the runtime's secrets"
+  kind_k -n "${slot}" create secret generic camunda-client --from-env-file="${client_env_file}" \
+    --dry-run=client -o yaml | kind_k apply -f - >/dev/null
+  printf 'client stored in %s/camunda-client\n' "${slot}"
+  if [[ "${runtime}" == slack-tag ]]; then
+    # shellcheck disable=SC2016 # envsubst takes the variable names literally
+    SLOT="${slot}" CLUSTER_ID="${cluster}" BRIDGE_IMAGE="${bridge_image:-${images}/slack-socket-bridge:${images_tag}}" \
+      envsubst '${SLOT} ${CLUSTER_ID} ${BRIDGE_IMAGE}' <"${root}/deploy/slots/slack-tag.yaml" | kind_k apply -f - >/dev/null
+  fi
+  if [[ -n "${secrets_file}" ]]; then
+    # In a subshell, so no secret value reaches this shell or the output.
+    (
+      set -a
+      # shellcheck disable=SC1090
+      source "${secrets_file}"
+      set +a
+      secret() { kind_k -n "$1" create secret generic "$2" "${@:3}" --dry-run=client -o yaml | kind_k apply -f - >/dev/null; }
+      if [[ "${runtime}" == slack-tag ]]; then
+        for name in OPENROUTER_API_KEY SLACK_BOT_TOKEN SLACK_APP_TOKEN SLACK_SIGNING_SECRET GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID; do
+          [[ -n "${!name:-}" ]] || { printf 'error: %s is missing from the secrets file\n' "${name}" >&2; exit 1; }
+        done
+        if [[ -n "${GITHUB_APP_PRIVATE_KEY_FILE:-}" ]]; then
+          key=(--from-file="SECRET_GITHUB_APP_PRIVATE_KEY=${GITHUB_APP_PRIVATE_KEY_FILE}")
+        elif [[ -n "${GITHUB_APP_PRIVATE_KEY:-}" ]]; then
+          key=(--from-literal="SECRET_GITHUB_APP_PRIVATE_KEY=${GITHUB_APP_PRIVATE_KEY}")
+        else
+          printf 'error: GITHUB_APP_PRIVATE_KEY_FILE or GITHUB_APP_PRIVATE_KEY is required\n' >&2
+          exit 1
+        fi
+        # The sandboxes' only credential, alone in the egress namespace.
+        secret "${slot}-egress" openrouter --from-literal="api-key=${OPENROUTER_API_KEY}"
+        secret "${slot}" connectors-secrets --from-literal="SECRET_OPENROUTER_API_KEY=${OPENROUTER_API_KEY}" \
+          --from-literal="SECRET_SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN}" --from-literal="SECRET_GITHUB_APP_ID=${GITHUB_APP_ID}" \
+          --from-literal="SECRET_GITHUB_APP_INSTALLATION_ID=${GITHUB_APP_INSTALLATION_ID}" "${key[@]}"
+        secret "${slot}" slack-tag-bridge --from-literal="SLACK_APP_TOKEN=${SLACK_APP_TOKEN}" \
+          --from-literal="SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET}"
+      elif [[ -n "${OPENROUTER_API_KEY:-}" ]]; then
+        secret "${slot}" connectors-secrets --from-literal="SECRET_OPENROUTER_API_KEY=${OPENROUTER_API_KEY}"
+      fi
+    )
+    printf 'secrets stored in the slot\n'
+  elif [[ "${runtime}" == demo ]]; then
+    printf 'warning: no --secrets-file with OPENROUTER_API_KEY: the AI Agent has no model\n' >&2
+  fi
+
+  say "Connectors runtime and sandbox controller"
+  grep -v '^#' "${root}/deploy/slots/connectors-${runtime}.env" >"${work}/connectors.env"
+  if [[ "${runtime}" == slack-tag ]]; then
+    credential_policy add "${slot}"
+    jq -c --arg ns "${slot}-egress" \
+      '."pi-github-ro".rules[0].credential = "ate-secret://k8s.io/default/\($ns)/openrouter/api-key"' \
+      "${root}/examples/slack-tag/posture-pi-github-ro.json" | sed 's/^/CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES=/' >>"${work}/connectors.env"
+  fi
+  kind_k -n "${slot}" create configmap connectors-env --from-env-file="${work}/connectors.env" \
+    --dry-run=client -o yaml | kind_k apply -f - >/dev/null
+  # shellcheck disable=SC2016 # envsubst takes the variable names literally; ${CAMUNDA_...} stay for Spring
+  SLOT="${slot}" CLUSTER_ID="${cluster}" TEMPLATE="${template}" \
+    CONNECTORS_IMAGE="${connectors_image:-${runtime_image}}" \
+    CONNECTOR_JAR_IMAGE="${connector_jar_image:-${images}/connector-jar:${images_tag}}" \
+    CONTROLLER_IMAGE="${controller_image:-${images}/sandbox-controller:${images_tag}}" \
+    envsubst '${SLOT} ${CLUSTER_ID} ${TEMPLATE} ${CONNECTORS_IMAGE} ${CONNECTOR_JAR_IMAGE} ${CONTROLLER_IMAGE}' \
+    <"${root}/deploy/slots/cluster-slot.yaml" | kind_k apply -f - >/dev/null
+  kind_k -n "${slot}" rollout restart deploy/connectors >/dev/null
+  kind_k -n "${slot}" rollout status deploy/sandbox-controller --timeout=300s
+  kind_k -n "${slot}" rollout status deploy/connectors --timeout=600s
+
+  if [[ "${runtime}" == slack-tag ]]; then
+    kind_k -n "${slot}" rollout restart deploy/slack-socket-bridge >/dev/null
+    kind_k -n "${slot}" rollout status deploy/slack-socket-bridge --timeout=180s
+    say "Slack-tag processes"
+    for f in slack-tag export-and-publish-pr publish-github-pr; do
+      sed "s/type=\"io.camunda.agenticai:aiagent:subprocess:2\"/type=\"${agent_type}\"/" \
+        "${root}/examples/slack-tag/${f}.bpmn" >"${work}/${f}.bpmn"
+    done
+    api_init "${slot}"
+    api_curl -X POST "${api}/v2/deployments" -F "resources=@${work}/slack-tag.bpmn" \
+      -F "resources=@${work}/export-and-publish-pr.bpmn" -F "resources=@${work}/publish-github-pr.bpmn" >/dev/null
+    printf 'deployed\n'
+  fi
+  printf '\nCluster %s has the sandbox in slot %s (%s runtime).\n' "${cluster}" "${slot}" "${runtime}"
+}
+
+detach() {
+  need_cluster
+  local slot
+  slot="$(slot_of "${cluster}")"
+  [[ -n "${slot}" ]] || { printf 'cluster %s has no slot; nothing to do\n' "${cluster}"; return; }
+  say "Detaching ${cluster} from ${slot}"
+  # The runtime first, so it starts no sandbox while they are deleted.
+  kind_k -n "${slot}" delete deploy connectors sandbox-controller slack-socket-bridge --ignore-not-found --wait >/dev/null
+  for actor in $(kind_ate get actor -a "${slot}" -o json 2>/dev/null | jq -r '.actors[]?.metadata.name'); do
+    kind_ate delete actor "${actor}" -a "${slot}" >/dev/null
+  done
+  for template in $(kind_ate get actor-template -a "${slot}" -o json 2>/dev/null | jq -r '.actorTemplates[]?.metadata.name'); do
+    kind_ate delete actor-template "${template}" -a "${slot}" >/dev/null
+  done
+  kind_ate delete access-policy -a "${slot}" >/dev/null 2>&1 || true
+  kind_ate delete atespace "${slot}" >/dev/null 2>&1 || printf 'warning: atespace %s not deleted; check for remaining actors\n' "${slot}" >&2
+  if kind_k get namespace "${slot}-egress" >/dev/null 2>&1; then
+    credential_policy remove "${slot}"
+    kind_k delete namespace "${slot}-egress" --wait=false >/dev/null
+  fi
+  kind_k delete namespace "${slot}" --wait=false >/dev/null
+  printf 'slot %s freed; revoke the cluster client where it was made\n' "${slot}"
+}
+
+list() {
+  kind_k get namespace -l "${part_of},camunda.io/sandbox-runtime" -o json | jq -r '
+    ["SLOT", "CLUSTER", "RUNTIME"], (.items[] | select(.status.phase != "Terminating") | [.metadata.name, .metadata.labels["camunda.io/zeebe-cluster"],
+    .metadata.labels["camunda.io/sandbox-runtime"]]) | @tsv' | column -t
+}
+
+start() {
+  need_cluster
+  local slot slot_runtime document instance state="" incidents
+  slot="$(slot_of "${cluster}")"
+  [[ -n "${slot}" ]] || { printf 'error: cluster %s has no slot\n' "${cluster}" >&2; exit 1; }
+  slot_runtime="$(kind_k get namespace "${slot}" -o jsonpath='{.metadata.labels.camunda\.io/sandbox-runtime}')"
+  [[ "${process}" == smoke || "${slot_runtime}" == demo ]] ||
+    { printf 'error: the review needs the demo runtime (attach --runtime demo)\n' >&2; exit 1; }
+  api_init "${slot}"
+  if [[ "${process}" == review ]]; then
+    sed "s/type=\"io.camunda.agenticai:aiagent:subprocess:2\"/type=\"${agent_type}\"/" \
+      "${root}/examples/bpmn/agent-review-demo.bpmn" >"${work}/agent-review-demo.bpmn"
+    api_curl -X POST "${api}/v2/deployments" -F "resources=@${work}/agent-review-demo.bpmn" \
+      -F "resources=@${root}/examples/bpmn/agent-review-form.form" >/dev/null
+    document="$(api_curl -X POST "${api}/v2/documents" -F "file=@${root}/examples/data/bookings-2026h1.csv;type=text/csv")"
+    jq -n --argjson d "${document}" --arg k "slot-$(date +%s)" \
+      --arg p "Review our bookings for January to June 2026. What did we spend, on what, and where? Find anything to look at before closing the half year: errors, risks, unusual patterns. Give me a short report and a chart of spending by month." \
+      '{processDefinitionId: "agent-review-demo", variables: {dataset: $d, userPrompt: $p, requestKey: $k}}' >"${work}/start.json"
+    instance="$(api_curl -X POST "${api}/v2/process-instances" -H 'Content-Type: application/json' \
+      --data-binary @"${work}/start.json" | jq -r .processInstanceKey)"
+    printf 'Review started: process instance %s on cluster %s\n' "${instance}" "${cluster}"
+    return
+  fi
+  # The smoke test: the sandbox connector alone runs a script, keeps a file over a suspend and reads it back; no model.
+  printf 'print("hello from the sandbox of a slot")\n' >"${work}/script.py"
+  api_curl -X POST "${api}/v2/deployments" -F "resources=@${root}/examples/bpmn/m3a-substrate-sandbox.bpmn" >/dev/null
+  document="$(api_curl -X POST "${api}/v2/documents" -F "file=@${work}/script.py;type=text/x-python")"
+  jq -n --arg key "slot-smoke-$(date +%s)" --argjson doc "${document}" \
+    '{processDefinitionId: "substrate-sandbox-m3a", variables: {requestKey: $key, script: $doc, waitDuration: "PT45S"}}' \
+    >"${work}/start.json"
+  instance="$(api_curl -X POST "${api}/v2/process-instances" -H 'Content-Type: application/json' \
+    --data-binary @"${work}/start.json" | jq -r .processInstanceKey)"
+  printf 'smoke test started: process instance %s; waiting for it\n' "${instance}"
+  for _ in $(seq 1 60); do
+    # 404 until the instance reaches secondary storage, which is eventually consistent: keep polling.
+    state="$(curl -sS -H @"${work}/auth-header" "${api}/v2/process-instances/${instance}" | jq -r '.state // "PENDING"' 2>/dev/null ||
+      printf 'PENDING')"
+    [[ "${state}" == COMPLETED || "${state}" == TERMINATED ]] && break
+    sleep 5
+  done
+  jq -n --arg pi "${instance}" '{filter: {processInstanceKey: $pi, state: "ACTIVE"}}' >"${work}/incidents.json"
+  incidents="$(api_curl -X POST "${api}/v2/incidents/search" -H 'Content-Type: application/json' \
+    --data-binary @"${work}/incidents.json" | jq -r '.page.totalItems // 0')"
+  printf 'process instance %s: %s, %s open incident(s)\n' "${instance}" "${state}" "${incidents}"
+  [[ "${state}" == COMPLETED && "${incidents}" == 0 ]]
+}
+
+watch() {
+  need_cluster
+  local slot out
+  slot="$(slot_of "${cluster}")"
+  [[ -n "${slot}" ]] || { printf 'error: cluster %s has no slot\n' "${cluster}" >&2; exit 1; }
+  while true; do
+    out="$(kind_ate get actor -a "${slot}" -o json 2>/dev/null | jq -r '
+      (.actors // []) | sort_by(.metadata.createTime) | reverse | .[:4][]
+      | ((.metadata.createTime | sub("\\.[0-9]+"; "") | fromdateiso8601 | localtime | strftime("%H:%M:%S"))) as $t
+      | (if (.workerSelector.matchLabels["camunda.io/tombstone"] // "") == "true" then "ENDED"
+         else (.status.state | sub("ACTOR_STATE_"; "")) end) as $s
+      | "\($t)  \(.metadata.name[0:22])  \($s)"' || true)"
+    clear
+    printf 'Sandboxes of cluster %s (%s), newest first   %s\n\n%-9s %-23s %s\n%s\n' \
+      "${cluster:0:8}" "${slot}" "$(date +%H:%M:%S)" CREATED NAME STATE "${out}"
+    sleep 3
+  done
+}
+
+case "${command}" in
+  attach) attach ;;
+  detach) detach ;;
+  list) list ;;
+  start) start ;;
+  watch) watch ;;
+esac
