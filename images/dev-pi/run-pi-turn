@@ -40,12 +40,19 @@ and write /workspace/out/pr-request.json with keys: repoDir, owner, repo, baseBr
 Keep your final Slack reply concise and clear."
 
 export PI_TELEMETRY=0
+PROVIDER="${PI_PROVIDER:-openrouter}"
+
+if [[ -n "${PI_BASE_URL:-}" ]]; then
+  mkdir -p "${HOME:-/root}/.pi/agent"
+  jq -n --arg p "$PROVIDER" --arg url "$PI_BASE_URL" \
+    '{providers: {($p): {baseUrl: $url}}}' > "${HOME:-/root}/.pi/agent/models.json"
+fi
 
 exec pi \
   --print \
   --offline \
   --session "/workspace/.pi-sessions/${SESSION_ID}.jsonl" \
-  --provider "${PI_PROVIDER:-openrouter}" \
+  --provider "$PROVIDER" \
   --model "${PI_MODEL:-openai/gpt-oss-120b}" \
   --append-system-prompt "$SYSTEM_PROMPT" \
   "$PROMPT"

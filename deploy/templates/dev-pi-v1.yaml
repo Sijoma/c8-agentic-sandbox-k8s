@@ -27,6 +27,8 @@ containers:
     value: egress-injected-placeholder
   - name: PI_PROVIDER
     value: openrouter
+  - name: PI_BASE_URL
+    value: https://eu.openrouter.ai/api/v1
   - name: PI_MODEL
     value: openai/gpt-oss-120b
   securityContext:
