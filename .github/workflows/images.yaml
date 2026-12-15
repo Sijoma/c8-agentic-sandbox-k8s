@@ -79,17 +79,18 @@ jobs:
           - image: sandbox-controller
             dockerfile: controller/Dockerfile
           # The two connectors runtimes are built on Camunda's images (camunda/connectors-bundle, camunda/connectors),
-          # which keep Camunda's license terms. CI builds them to test the Dockerfiles and never publishes them:
+          # which keep Camunda's license terms. CI builds them to test the Dockerfiles and never publishes them
+          # (test_only; an unset field is null, which GitHub's expressions treat as equal to false):
           # build them yourself (the kind scripts do), and use them under Camunda's terms.
           - image: connectors-substrate
             dockerfile: images/connectors-bundle/Dockerfile
             maven: -DskipTests package
-            publish: false
+            test_only: true
           # The plain connectors runtime with only the sandbox connector, beside a cluster's own runtime.
           - image: connectors-sandbox
             dockerfile: images/connectors-sandbox/Dockerfile
             maven: -DskipTests package
-            publish: false
+            test_only: true
           # The M2 conformance runner (test/conformance), run as a Job in the cluster.
           - image: conformance
             dockerfile: test/conformance/Dockerfile
@@ -129,7 +130,7 @@ jobs:
           target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
           build-args: ${{ matrix.build-args }}
-          push: ${{ matrix.publish != false && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+          push: ${{ !matrix.test_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.image }}
