@@ -241,10 +241,26 @@
       <bpmn:outgoing>f_pr_rejected</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <!-- 7. Out-of-sandbox GitHub Git Data API push (write token never enters Substrate) -->
-    <bpmn:sequenceFlow id="f_pr_approved" name="Approve (repo allowed)" sourceRef="gw_pr_decision" targetRef="gh_get_ref">
+    <!-- 7. Out-of-sandbox GitHub App token mint + Git Data API push (no PATs; write token never enters Substrate) -->
+    <bpmn:sequenceFlow id="f_pr_approved" name="Approve (repo allowed)" sourceRef="gw_pr_decision" targetRef="gh_mint_token">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=prDecision = "approve" and (count(allowedRepos) = 0 or list contains(allowedRepos, prProposal.owner + "/" + prProposal.repo))</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
+
+    <bpmn:serviceTask id="gh_mint_token" name="GitHub App: Mint repo token">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="http://gh-token-minter.camunda.svc.cluster.local:8080/token" target="url" />
+          <zeebe:input source="={&quot;Content-Type&quot;: &quot;application/json&quot;}" target="headers" />
+          <zeebe:input source="={owner: prProposal.owner, repo: prProposal.repo}" target="body" />
+          <zeebe:output source="=response.body.token" target="ghWriteToken" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_pr_approved</bpmn:incoming>
+      <bpmn:outgoing>f_gh_0</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_gh_0" sourceRef="gh_mint_token" targetRef="gh_get_ref" />
 
     <bpmn:serviceTask id="gh_get_ref" name="GitHub: Get base ref">
       <bpmn:extensionElements>
@@ -252,11 +268,11 @@
         <zeebe:ioMapping>
           <zeebe:input source="GET" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/ref/heads/&quot; + prProposal.baseBranch" target="url" />
-          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.GITHUB_WRITE_TOKEN}}&quot;, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer &quot; + ghWriteToken, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
           <zeebe:output source="=response.body.object.sha" target="baseSha" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
-      <bpmn:incoming>f_pr_approved</bpmn:incoming>
+      <bpmn:incoming>f_gh_0</bpmn:incoming>
       <bpmn:outgoing>f_gh_1</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:sequenceFlow id="f_gh_1" sourceRef="gh_get_ref" targetRef="gh_create_tree" />
@@ -267,7 +283,7 @@
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/trees&quot;" target="url" />
-          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.GITHUB_WRITE_TOKEN}}&quot;, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer &quot; + ghWriteToken, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
           <zeebe:input source="={base_tree: baseSha, tree: prProposal.tree}" target="body" />
           <zeebe:output source="=response.body.sha" target="newTreeSha" />
         </zeebe:ioMapping>
@@ -283,7 +299,7 @@
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/commits&quot;" target="url" />
-          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.GITHUB_WRITE_TOKEN}}&quot;, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer &quot; + ghWriteToken, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
           <zeebe:input source="={message: prProposal.commitMessage, tree: newTreeSha, parents: [baseSha]}" target="body" />
           <zeebe:output source="=response.body.sha" target="newCommitSha" />
         </zeebe:ioMapping>
@@ -299,7 +315,7 @@
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/refs&quot;" target="url" />
-          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.GITHUB_WRITE_TOKEN}}&quot;, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer &quot; + ghWriteToken, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
           <zeebe:input source="={ref: &quot;refs/heads/&quot; + prProposal.branchName, sha: newCommitSha}" target="body" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
@@ -314,9 +330,10 @@
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/pulls&quot;" target="url" />
-          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.GITHUB_WRITE_TOKEN}}&quot;, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer &quot; + ghWriteToken, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
           <zeebe:input source="={title: prProposal.prTitle, body: prProposal.prBody, head: prProposal.branchName, base: prProposal.baseBranch}" target="body" />
           <zeebe:output source="=response.body.html_url" target="prUrl" />
+          <zeebe:output source="=null" target="ghWriteToken" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
       <bpmn:incoming>f_gh_4</bpmn:incoming>
@@ -438,18 +455,19 @@
       <bpmndi:BPMNShape id="approve_pr_task_di" bpmnElement="approve_pr_task"><dc:Bounds x="1150" y="320" width="120" height="80" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="boundary_slack_decision_di" bpmnElement="boundary_slack_decision"><dc:Bounds x="1192" y="382" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="gw_pr_decision_di" bpmnElement="gw_pr_decision" isMarkerVisible="true"><dc:Bounds x="1325" y="335" width="50" height="50" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="gh_get_ref_di" bpmnElement="gh_get_ref"><dc:Bounds x="1430" y="320" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="gh_create_tree_di" bpmnElement="gh_create_tree"><dc:Bounds x="1570" y="320" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="gh_create_commit_di" bpmnElement="gh_create_commit"><dc:Bounds x="1710" y="320" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="gh_create_ref_di" bpmnElement="gh_create_ref"><dc:Bounds x="1850" y="320" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="gh_open_pr_di" bpmnElement="gh_open_pr"><dc:Bounds x="1990" y="320" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="post_pr_opened_di" bpmnElement="post_pr_opened"><dc:Bounds x="2130" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_mint_token_di" bpmnElement="gh_mint_token"><dc:Bounds x="1430" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_get_ref_di" bpmnElement="gh_get_ref"><dc:Bounds x="1570" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_tree_di" bpmnElement="gh_create_tree"><dc:Bounds x="1710" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_commit_di" bpmnElement="gh_create_commit"><dc:Bounds x="1850" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_ref_di" bpmnElement="gh_create_ref"><dc:Bounds x="1990" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_open_pr_di" bpmnElement="gh_open_pr"><dc:Bounds x="2130" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="post_pr_opened_di" bpmnElement="post_pr_opened"><dc:Bounds x="2270" y="320" width="110" height="80" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="post_pr_rejected_di" bpmnElement="post_pr_rejected"><dc:Bounds x="1430" y="450" width="110" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="gw_wait_di" bpmnElement="gw_wait"><dc:Bounds x="2305" y="195" width="50" height="50" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="catch_slack_reply_di" bpmnElement="catch_slack_reply"><dc:Bounds x="2312" y="82" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="catch_idle_timer_di" bpmnElement="catch_idle_timer"><dc:Bounds x="2422" y="202" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="terminate_sandbox_di" bpmnElement="terminate_sandbox"><dc:Bounds x="2510" y="180" width="120" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="end_session_di" bpmnElement="end_session"><dc:Bounds x="2682" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_wait_di" bpmnElement="gw_wait"><dc:Bounds x="2445" y="195" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="catch_slack_reply_di" bpmnElement="catch_slack_reply"><dc:Bounds x="2452" y="82" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="catch_idle_timer_di" bpmnElement="catch_idle_timer"><dc:Bounds x="2562" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="terminate_sandbox_di" bpmnElement="terminate_sandbox"><dc:Bounds x="2650" y="180" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_session_di" bpmnElement="end_session"><dc:Bounds x="2822" y="202" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="f_start_allowlist_di" bpmnElement="f_start_allowlist"><di:waypoint x="116" y="220" /><di:waypoint x="155" y="220" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_start_turn_di" bpmnElement="f_start_turn"><di:waypoint x="205" y="220" /><di:waypoint x="250" y="220" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_unauthorized_di" bpmnElement="f_unauthorized"><di:waypoint x="180" y="245" /><di:waypoint x="180" y="322" /></bpmndi:BPMNEdge>
@@ -459,25 +477,26 @@
       <bpmndi:BPMNEdge id="f_to_reply_di" bpmnElement="f_to_reply"><di:waypoint x="475" y="220" /><di:waypoint x="530" y="220" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_reply_export_di" bpmnElement="f_reply_export"><di:waypoint x="650" y="220" /><di:waypoint x="700" y="220" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_export_gw_di" bpmnElement="f_export_gw"><di:waypoint x="820" y="220" /><di:waypoint x="875" y="220" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_no_pr_di" bpmnElement="f_no_pr"><di:waypoint x="925" y="220" /><di:waypoint x="2305" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_no_pr_di" bpmnElement="f_no_pr"><di:waypoint x="925" y="220" /><di:waypoint x="2445" y="220" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_has_pr_di" bpmnElement="f_has_pr"><di:waypoint x="900" y="245" /><di:waypoint x="900" y="360" /><di:waypoint x="980" y="360" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_prompt_task_di" bpmnElement="f_prompt_task"><di:waypoint x="1100" y="360" /><di:waypoint x="1150" y="360" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_tasklist_decision_di" bpmnElement="f_tasklist_decision"><di:waypoint x="1270" y="360" /><di:waypoint x="1325" y="360" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_slack_decision_di" bpmnElement="f_slack_decision"><di:waypoint x="1210" y="418" /><di:waypoint x="1210" y="435" /><di:waypoint x="1300" y="435" /><di:waypoint x="1300" y="360" /><di:waypoint x="1325" y="360" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_pr_approved_di" bpmnElement="f_pr_approved"><di:waypoint x="1375" y="360" /><di:waypoint x="1430" y="360" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_gh_1_di" bpmnElement="f_gh_1"><di:waypoint x="1540" y="360" /><di:waypoint x="1570" y="360" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_gh_2_di" bpmnElement="f_gh_2"><di:waypoint x="1680" y="360" /><di:waypoint x="1710" y="360" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_gh_3_di" bpmnElement="f_gh_3"><di:waypoint x="1820" y="360" /><di:waypoint x="1850" y="360" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_gh_4_di" bpmnElement="f_gh_4"><di:waypoint x="1960" y="360" /><di:waypoint x="1990" y="360" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_gh_5_di" bpmnElement="f_gh_5"><di:waypoint x="2100" y="360" /><di:waypoint x="2130" y="360" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_pr_done_wait_di" bpmnElement="f_pr_done_wait"><di:waypoint x="2240" y="360" /><di:waypoint x="2330" y="360" /><di:waypoint x="2330" y="245" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_0_di" bpmnElement="f_gh_0"><di:waypoint x="1540" y="360" /><di:waypoint x="1570" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_1_di" bpmnElement="f_gh_1"><di:waypoint x="1680" y="360" /><di:waypoint x="1710" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_2_di" bpmnElement="f_gh_2"><di:waypoint x="1820" y="360" /><di:waypoint x="1850" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_3_di" bpmnElement="f_gh_3"><di:waypoint x="1960" y="360" /><di:waypoint x="1990" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_4_di" bpmnElement="f_gh_4"><di:waypoint x="2100" y="360" /><di:waypoint x="2130" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_gh_5_di" bpmnElement="f_gh_5"><di:waypoint x="2240" y="360" /><di:waypoint x="2270" y="360" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_pr_done_wait_di" bpmnElement="f_pr_done_wait"><di:waypoint x="2380" y="360" /><di:waypoint x="2470" y="360" /><di:waypoint x="2470" y="245" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_pr_rejected_di" bpmnElement="f_pr_rejected"><di:waypoint x="1350" y="385" /><di:waypoint x="1350" y="490" /><di:waypoint x="1430" y="490" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_reject_wait_di" bpmnElement="f_reject_wait"><di:waypoint x="1540" y="490" /><di:waypoint x="2330" y="490" /><di:waypoint x="2330" y="245" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_wait_reply_di" bpmnElement="f_wait_reply"><di:waypoint x="2330" y="195" /><di:waypoint x="2330" y="118" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_reply_loop_di" bpmnElement="f_reply_loop"><di:waypoint x="2330" y="82" /><di:waypoint x="2330" y="30" /><di:waypoint x="290" y="30" /><di:waypoint x="290" y="180" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_wait_timer_di" bpmnElement="f_wait_timer"><di:waypoint x="2355" y="220" /><di:waypoint x="2422" y="220" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_timer_terminate_di" bpmnElement="f_timer_terminate"><di:waypoint x="2458" y="220" /><di:waypoint x="2510" y="220" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_end_di" bpmnElement="f_end"><di:waypoint x="2630" y="220" /><di:waypoint x="2682" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reject_wait_di" bpmnElement="f_reject_wait"><di:waypoint x="1540" y="490" /><di:waypoint x="2470" y="490" /><di:waypoint x="2470" y="245" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_reply_di" bpmnElement="f_wait_reply"><di:waypoint x="2470" y="195" /><di:waypoint x="2470" y="118" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_loop_di" bpmnElement="f_reply_loop"><di:waypoint x="2470" y="82" /><di:waypoint x="2470" y="30" /><di:waypoint x="290" y="30" /><di:waypoint x="290" y="180" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_timer_di" bpmnElement="f_wait_timer"><di:waypoint x="2495" y="220" /><di:waypoint x="2562" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_timer_terminate_di" bpmnElement="f_timer_terminate"><di:waypoint x="2598" y="220" /><di:waypoint x="2650" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_end_di" bpmnElement="f_end"><di:waypoint x="2770" y="220" /><di:waypoint x="2822" y="220" /></bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>
