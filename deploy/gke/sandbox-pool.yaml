@@ -17,7 +17,7 @@ metadata:
 spec:
   replicas: 2
   # Release tags of agent-substrate/substrate are immutable once published.
-  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.1.0
   sandboxClasses:
   - name: gvisor
   template:
