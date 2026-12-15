@@ -1,0 +1,80 @@
+# The Substrate install as a Job inside the cluster (deploy/gke/install.sh in the installer image), for a platform
+# that provisions clusters: it needs no workstation and no Substrate checkout. ${INSTALLER_IMAGE} is the installer image
+# (images/substrate-installer) pinned by digest. Either set the snapshot storage, or leave the three values empty and
+# name a ConfigMap that the platform writes in ${INSTALL_CONFIGMAP} (namespace/name):
+#   INSTALLER_IMAGE=ghcr.io/sijoma/c8-agentic-sandbox-k8s/substrate-installer@sha256:... PROJECT_ID=... \
+#     SNAPSHOT_BUCKET=... TRANSFER_SERVICE_ACCOUNT=... INSTALL_CONFIGMAP= \
+#     envsubst '${INSTALLER_IMAGE} ${PROJECT_ID} ${SNAPSHOT_BUCKET} ${TRANSFER_SERVICE_ACCOUNT} ${INSTALL_CONFIGMAP}' \
+#     <deploy/gke/installer-job.yaml | kubectl apply -f -
+# The Job needs cluster-admin: ate-setup installs CRDs, cluster roles, webhooks and namespaces. Its own namespace
+# holds nothing else; delete the namespace and the ClusterRoleBinding once the Job has succeeded.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: c8-substrate-install
+  labels:
+    app.kubernetes.io/part-of: c8-agent-sandbox
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: installer
+  namespace: c8-substrate-install
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: c8-substrate-installer
+  labels:
+    app.kubernetes.io/part-of: c8-agent-sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+- kind: ServiceAccount
+  name: installer
+  namespace: c8-substrate-install
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: substrate-install
+  namespace: c8-substrate-install
+spec:
+  # Every step is idempotent, so a retry continues; the node autoscaler can take minutes per pool.
+  backoffLimit: 4
+  activeDeadlineSeconds: 5400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: substrate-installer
+    spec:
+      serviceAccountName: installer
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: install
+        image: ${INSTALLER_IMAGE}
+        env:
+        - name: PROJECT_ID
+          value: "${PROJECT_ID}"
+        - name: INSTALL_CONFIGMAP
+          value: "${INSTALL_CONFIGMAP}"
+        - name: SNAPSHOT_BUCKET
+          value: "${SNAPSHOT_BUCKET}"
+        - name: TRANSFER_SERVICE_ACCOUNT
+          value: "${TRANSFER_SERVICE_ACCOUNT}"
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]

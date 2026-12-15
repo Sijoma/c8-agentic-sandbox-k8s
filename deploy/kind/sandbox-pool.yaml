@@ -1,0 +1,30 @@
+# Sandbox worker pool on kind. The ActorTemplate is not a CRD: deploy/templates/py312-v1.yaml is created through
+# the Substrate API with `kubectl ate create actor-template`, in the c8-poc atespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: c8-sandbox
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: sandbox
+  namespace: c8-sandbox
+  labels:
+    camunda.io/pool: sandbox
+spec:
+  replicas: 2
+  # ${WORKER_IMAGE}: the ateworker-gvisor image of the pinned Substrate install, pinned by digest.
+  workerImage: ${WORKER_IMAGE}
+  sandboxClasses:
+  - name: gvisor
+  template:
+    # Capacity comes from the limits: each worker fits about three 1 GiB py312-v1 actors after its own reserve.
+    # The CPU request stays low so the pool fits one kind node.
+    resources:
+      limits:
+        cpu: "4"
+        memory: 4Gi
+      requests:
+        cpu: 250m
+        memory: 4Gi

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>What we learned · Agent sandboxes for Camunda</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body data-page="findings.html">
+<div class="layout">
+  <aside id="nav"></aside>
+  <main>
+<section style="margin-top:0">
+    <div class="eyebrow">What we learned</div>
+    <h2>Measurements and open questions</h2>
+
+    <h3>Measured</h3>
+    <table>
+      <thead><tr><th>What</th><th>Result</th><th>Where</th></tr></thead>
+      <tbody>
+        <tr><td>Protocol conformance</td><td>11 of 11</td><td>kind, managed cluster</td></tr>
+        <tr><td>First call: create a sandbox and run code</td><td>165 ms p50, 193 ms p95</td><td>managed cluster</td></tr>
+        <tr><td>Call to a warm sandbox</td><td>26 ms p50</td><td>managed cluster</td></tr>
+        <tr><td>Suspend to a snapshot; resume on the next call</td><td>287 ms; 165 ms p50</td><td>managed cluster</td></tr>
+        <tr><td>Sandboxes per 4 GiB worker</td><td>3 of 1 GiB, 15 of 256 MiB</td><td>kind</td></tr>
+        <tr><td>Isolation checks</td><td>13 of 13</td><td>kind</td></tr>
+      </tbody>
+    </table>
+
+    <div class="grid2" style="margin-top:16px">
+      <div class="card"><h3>What we learned</h3><ul>
+        <li>Agents get numbers right when they compute them; Operate shows the code behind each one.</li>
+        <li>Suspending while the process waits makes long-running sandboxes cheap: only computing ones take room.</li>
+        <li>Substrate runs on plain Kubernetes; nothing needed a specific cloud.</li>
+        <li>Without the AI Agent's sandbox support, the BPMN does the plumbing itself. It works, but it is not what a
+          modeler should see.</li></ul></div>
+      <div class="card"><h3>Open questions</h3><ul>
+        <li>Snapshots hold customer data; encryption is upstream work.</li>
+        <li>Who defines which APIs and keys a sandbox may use.</li>
+        <li>Limits per Camunda cluster: built in the connector, not yet tried live.</li></ul></div>
+    </div>
+
+    <p class="label" style="margin-top:16px">Read on: <code>README.md</code> (start here), <code>SPEC.md</code>,
+      decisions in <code>docs/adr/</code>, runs on kind in <code>docs/results/</code>.</p>
+  </section>
+    <nav class="pager" id="pager"></nav>
+  </main>
+</div>
+<script src="nav.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+c8-agentic-sandbox-k8s
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+This project is not an official Camunda project. Camunda, Operate and Tasklist are trademarks of Camunda Services
+GmbH; Agent Substrate is a project of The Agent Substrate Authors. The names are used to describe what this project
+works with.
+
+Included third-party material:
+
+- connector/src/main/proto/substrate/ateapi/v1/ateapi.proto: copied unchanged from Agent Substrate
+  (https://github.com/agent-substrate/substrate, v1.0.1), Copyright 2026 The Agent Substrate Authors, Apache License,
+  Version 2.0.
+
+The connector's runtime jar (connector, `-runtime` classifier) bundles, relocated:
+
+- gRPC Java (https://github.com/grpc/grpc-java), Apache License, Version 2.0
+- Protocol Buffers for Java (https://github.com/protocolbuffers/protobuf), BSD 3-Clause License
+- Bouncy Castle (https://www.bouncycastle.org), MIT License
+
+and their own dependencies under their licenses, kept in the jar's META-INF.
+
+The images built from images/ include third-party software under its own licenses. The two connectors runtime images
+(images/connectors-bundle, images/connectors-sandbox) are built on Camunda's images and are subject to Camunda's
+license terms; this repository does not publish them. Camunda 8 itself, installed by the kind scripts, is not covered by
+this repository's license.

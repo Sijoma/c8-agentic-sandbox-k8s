@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# M1 smoke test: drive sandboxd inside a py312-v1 actor through atenet-router and prove that workspace files and
+# process memory survive a synchronous suspend and resume. Creates one actor; deletes it unless KEEP_ACTOR=1.
+#
+# Usage: hack/m1-smoke --context NAME [--atespace c8-poc] [--template py312-v1] [--port 18080]
+
+set -Eeuo pipefail
+
+context=""
+atespace="c8-poc"
+template="py312-v1"
+port=18080
+
+while (($#)); do
+  case "$1" in
+    --context) context="$2"; shift 2 ;;
+    --atespace) atespace="$2"; shift 2 ;;
+    --template) template="$2"; shift 2 ;;
+    --port) port="$2"; shift 2 ;;
+    -h | --help) sed -n '2,6p' "$0"; exit 0 ;;
+    *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "${context}" ]] || { printf 'error: --context is required\n' >&2; exit 2; }
+if curl -s -o /dev/null "http://127.0.0.1:${port}/" 2>/dev/null; then
+  printf 'error: port %s is already in use; pass --port or stop the other process\n' "${port}" >&2
+  exit 2
+fi
+for tool in kubectl kubectl-ate curl jq; do
+  command -v "${tool}" >/dev/null || { printf 'error: %s is required\n' "${tool}" >&2; exit 2; }
+done
+
+actor="m1-smoke-$(date +%s)"
+base="http://127.0.0.1:${port}"
+proxy_pid=""
+failures=0
+
+ate() { kubectl ate --context "${context}" "$@" 2> >(grep -v 'no --token-file' >&2); }
+
+start_proxy() {
+  # Started directly, not through ate(), so proxy_pid is kubectl-ate itself and kill stops it.
+  kubectl ate --context "${context}" proxy actor "${actor}" -a "${atespace}" "${port}:80" >/dev/null 2>&1 &
+  proxy_pid=$!
+  for _ in $(seq 1 60); do
+    curl -fsS "${base}/v1/readyz" >/dev/null 2>&1 && return 0
+    sleep 0.5
+  done
+  printf 'error: actor did not answer through the proxy\n' >&2
+  return 1
+}
+
+stop_proxy() {
+  if [[ -n "${proxy_pid}" ]]; then
+    kill "${proxy_pid}" 2>/dev/null || true
+    wait "${proxy_pid}" 2>/dev/null || true
+    proxy_pid=""
+  fi
+}
+
+cleanup() {
+  stop_proxy
+  if [[ "${KEEP_ACTOR:-0}" != 1 ]]; then
+    ate delete actor "${actor}" -a "${atespace}" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+check() {
+  local name="$1" got="$2" want="$3"
+  if [[ "${got}" == "${want}" ]]; then
+    printf 'PASS  %s\n' "${name}"
+  else
+    printf 'FAIL  %s: got %q, want %q\n' "${name}" "${got}" "${want}"
+    failures=$((failures + 1))
+  fi
+}
+
+exec_cmd() {
+  jq -n --arg c "$1" --argjson t "${2:-30}" '{command: $c, timeoutSeconds: $t}' |
+    curl -fsS -X POST -H 'Content-Type: application/json' --data-binary @- "${base}/v1/exec"
+}
+
+state() { ate get actor "${actor}" -a "${atespace}" -o json | jq -r '.status.state // .state'; }
+
+printf 'Actor %s/%s from template %s\n' "${atespace}" "${actor}" "${template}"
+ate create actor "${actor}" -a "${atespace}" --template "${template}" >/dev/null
+start_proxy
+
+curl -fsS -X PUT --data-binary 'print(6 * 7)' "${base}/v1/files?path=src/answer.py" >/dev/null
+check "python runs an uploaded file" "$(exec_cmd 'python3 src/answer.py' | jq -r .output)" "42"
+check "python version" "$(exec_cmd 'python3 -c "import sys; print(sys.version_info[:2])"' | jq -r .output)" "(3, 12)"
+check "runs as non-root" "$(exec_cmd 'id -u' | jq -r .output)" "1000"
+exec_cmd 'nohup python3 -c "import time, pathlib
+n = 0
+while True:
+    n += 1
+    pathlib.Path(\"ticks\").write_text(str(n))
+    time.sleep(0.2)
+" >/dev/null 2>&1 & echo $! > ticker.pid' >/dev/null
+sleep 1
+before_ticks="$(curl -fsS "${base}/v1/files?path=ticks")"
+stop_proxy
+
+started="$(date +%s)"
+ate suspend actor "${actor}" -a "${atespace}" --mode sync >/dev/null
+check "state after synchronous suspend" "$(state)" "ACTOR_STATE_SUSPENDED"
+printf 'INFO  suspend took %ss\n' "$(($(date +%s) - started))"
+
+start_proxy
+check "state after a request through the router" "$(state)" "ACTOR_STATE_RUNNING"
+check "uploaded file survives" "$(curl -fsS "${base}/v1/files?path=src/answer.py")" "print(6 * 7)"
+# shellcheck disable=SC2016 # $(...) expands in the sandbox shell
+check "background process survives (memory snapshot)" \
+  "$(exec_cmd 'kill -0 $(cat ticker.pid) && echo alive' | jq -r .output)" "alive"
+after_ticks="$(curl -fsS "${base}/v1/files?path=ticks")"
+if ((after_ticks >= before_ticks)); then
+  printf 'PASS  background counter continued (%s -> %s)\n' "${before_ticks}" "${after_ticks}"
+else
+  printf 'FAIL  background counter went back (%s -> %s)\n' "${before_ticks}" "${after_ticks}"
+  failures=$((failures + 1))
+fi
+
+printf '\nNetwork probes from inside the actor (posture none: no egress policy):\n'
+# A bare TCP connect is not evidence: the egress layer accepts connections and then resets them.
+# A target counts as reachable only if it sends application data back.
+probe='import socket, ssl, sys
+host, port, mode = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+try:
+    s = socket.create_connection((host, port), timeout=4)
+    s.settimeout(4)
+    if mode == "tls":
+        c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE
+        s = c.wrap_socket(s, server_hostname="probe")
+        s.sendall(b"GET / HTTP/1.1\r\nHost: probe\r\nConnection: close\r\n\r\n")
+    elif mode == "pg":
+        s.sendall(b"\x00\x00\x00\x08\x04\xd2\x16\x2f")
+    else:
+        s.sendall(b"GET / HTTP/1.0\r\nHost: probe\r\n\r\n")
+    data = s.recv(64)
+    print("reachable: replied" if data else "blocked: closed without data")
+except Exception as e:
+    print("blocked: " + type(e).__name__)'
+exec_cmd 'true' >/dev/null
+curl -fsS -X PUT --data-binary "${probe}" "${base}/v1/files?path=probe.py" >/dev/null
+svc_ip() { kubectl --context "${context}" -n ate-system get service "$1" -o jsonpath='{.spec.clusterIP}'; }
+pod_ip() { kubectl --context "${context}" -n ate-system get pods -l "$1" -o jsonpath='{.items[0].status.podIP}'; }
+targets=("pypi.org 443 tls" "1.1.1.1 443 tls" "kubernetes.default.svc 443 tls" "10.96.0.1 443 tls"
+  "169.254.169.254 80 http" "$(svc_ip ate-controller) 8080 http" "$(pod_ip app=ate-api-server) 443 tls")
+# kind only: the in-cluster snapshot store and the bundled PostgreSQL.
+if kubectl --context "${context}" -n ate-system get service rustfs >/dev/null 2>&1; then
+  targets+=("$(svc_ip rustfs) 9000 http" "$(kubectl --context "${context}" -n ate-system get pod postgres-0 -o jsonpath='{.status.podIP}') 5432 pg")
+fi
+for target in "${targets[@]}"; do
+  result="$(exec_cmd "python3 probe.py ${target}" | jq -r .output)"
+  if [[ "${result}" == blocked* ]]; then
+    printf 'PASS  %-40s %s\n' "${target}" "${result}"
+  else
+    printf 'FAIL  %-40s %s\n' "${target}" "${result}"
+    failures=$((failures + 1))
+  fi
+done
+
+printf '\nSummary: %d failure(s)\n' "${failures}"
+((failures == 0))

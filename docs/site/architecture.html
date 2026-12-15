@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How it works · Agent sandboxes for Camunda</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body data-page="architecture.html">
+<div class="layout">
+  <aside id="nav"></aside>
+  <main>
+<section style="margin-top:0">
+    <div class="eyebrow">How it works</div>
+    <h2>Camunda and Substrate in one cluster</h2>
+    <p class="sub">The AI Agent calls a sandbox tool defined by Camunda's sandbox protocol. Our connector implements it on
+      Substrate. Everything runs in one Kubernetes cluster, without a cloud provider's services.</p>
+    <svg class="arch" viewBox="0 0 1100 430" width="100%" role="img" aria-label="Architecture">
+      <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5d6678"/></marker></defs>
+      <rect x="10" y="10" width="1080" height="410" rx="18" fill="#fbfcff" stroke="#9aa7bd" stroke-dasharray="6 5"/>
+      <text x="30" y="38" font-size="14" font-weight="700" fill="#5d6678">One Kubernetes cluster</text>
+      <!-- camunda -->
+      <rect x="30" y="56" width="330" height="200" rx="14" fill="#fff" stroke="#245dd8" stroke-width="2"/>
+      <text x="48" y="82" font-size="15" font-weight="800" fill="#245dd8">Camunda</text>
+      <text x="48" y="108" font-size="13" fill="#172033">Orchestration cluster: process, Tasklist,</text>
+      <text x="48" y="126" font-size="13" fill="#172033">Operate, documents</text>
+      <rect x="48" y="142" width="294" height="96" rx="10" fill="#eaf1ff"/>
+      <text x="62" y="166" font-size="13" font-weight="700" fill="#172033">Connectors runtime</text>
+      <text x="62" y="186" font-size="12.5" fill="#172033">AI Agent connector → model provider</text>
+      <text x="62" y="206" font-size="12.5" fill="#172033">Sandbox connector (this project)</text>
+      <text x="62" y="226" font-size="12" fill="#5d6678">token for ate-api · pod certificate for router</text>
+      <!-- substrate -->
+      <rect x="400" y="56" width="330" height="200" rx="14" fill="#fff" stroke="#6941c6" stroke-width="2"/>
+      <text x="418" y="82" font-size="15" font-weight="800" fill="#6941c6">Agent Substrate control plane</text>
+      <text x="418" y="108" font-size="13" fill="#172033">ate-api: actors, templates, snapshots</text>
+      <text x="418" y="128" font-size="13" fill="#172033">atenet-router: requests to sandboxes</text>
+      <text x="418" y="148" font-size="13" fill="#172033">atenet-egress: network policy, key injection</text>
+      <text x="418" y="168" font-size="13" fill="#172033">PostgreSQL</text>
+      <rect x="418" y="182" width="294" height="56" rx="10" fill="#f3efff"/>
+      <text x="432" y="206" font-size="13" font-weight="700" fill="#172033">Sandbox controller (this project)</text>
+      <text x="432" y="226" font-size="12" fill="#5d6678">suspends idle sandboxes, ends expired ones</text>
+      <!-- sandbox nodes -->
+      <rect x="770" y="56" width="300" height="200" rx="14" fill="#fff" stroke="#12805c" stroke-width="2"/>
+      <text x="788" y="82" font-size="15" font-weight="800" fill="#12805c">Sandbox workers</text>
+      <text x="788" y="106" font-size="12.5" fill="#5d6678">on their own nodes in production</text>
+      <rect x="788" y="118" width="264" height="120" rx="10" fill="#e8f7f1"/>
+      <text x="802" y="142" font-size="13" font-weight="700" fill="#172033">gVisor workers</text>
+      <text x="802" y="162" font-size="12.5" fill="#172033">one actor per sandbox:</text>
+      <text x="802" y="182" font-size="12.5" fill="#172033">sandboxd + Python image</text>
+      <text x="802" y="202" font-size="12" fill="#5d6678">(this project: sandboxd, images)</text>
+      <text x="802" y="222" font-size="12" fill="#b42318">no network · no credentials</text>
+      <!-- storage -->
+      <rect x="400" y="300" width="330" height="96" rx="14" fill="#fff" stroke="#a15c00" stroke-width="2"/>
+      <text x="418" y="326" font-size="15" font-weight="800" fill="#a15c00">Snapshot storage</text>
+      <text x="418" y="350" font-size="13" fill="#172033">S3-compatible object storage;</text>
+      <text x="418" y="370" font-size="13" fill="#172033">snapshots stay in the cluster</text>
+      <!-- arrows -->
+      <line x1="360" y1="190" x2="398" y2="150" stroke="#5d6678" stroke-width="2" marker-end="url(#a)"/>
+      <line x1="730" y1="128" x2="768" y2="128" stroke="#5d6678" stroke-width="2" marker-end="url(#a)"/>
+      <line x1="565" y1="256" x2="565" y2="298" stroke="#5d6678" stroke-width="2" marker-end="url(#a)"/>
+      <line x1="920" y1="256" x2="732" y2="340" stroke="#5d6678" stroke-width="2" marker-end="url(#a)"/>
+      <text x="760" y="300" font-size="12" fill="#5d6678">suspend / resume</text>
+      <text x="30" y="300" font-size="13" font-weight="700" fill="#172033">One tool call</text>
+      <text x="30" y="322" font-size="12.5" fill="#5d6678">1. The model asks to run a command.</text>
+      <text x="30" y="342" font-size="12.5" fill="#5d6678">2. Camunda makes it a job; the connector creates</text>
+      <text x="30" y="360" font-size="12.5" fill="#5d6678">   or finds the sandbox for this process.</text>
+      <text x="30" y="380" font-size="12.5" fill="#5d6678">3. The router wakes it and passes the request to sandboxd.</text>
+      <text x="30" y="400" font-size="12.5" fill="#5d6678">4. Output and files return to the process.</text>
+    </svg>
+    <div class="grid3" style="margin-top:16px">
+      <div class="card"><h3>Built here</h3><ul>
+        <li>Connector (Java, Connector SDK 8.10)</li>
+        <li><code>sandboxd</code> (Go): runs commands and moves files inside the sandbox</li>
+        <li>Controller (Go): suspends idle sandboxes, ends old ones</li>
+        <li>Images, install scripts, demos</li></ul></div>
+      <div class="card"><h3>Isolation</h3><ul>
+        <li>gVisor; no network and no credentials by default</li>
+        <li>No private service answers a sandbox: Kubernetes API, Camunda, Substrate (13 checks on kind)</li>
+        <li>Cloud metadata and a penetration test still to do</li></ul></div>
+      <div class="card"><h3>Lifecycle</h3><ul>
+        <li>One sandbox per process, reused across calls</li>
+        <li>Suspended after 30 seconds idle, resumed on the next call</li>
+        <li>Ended by a terminate step, or after its lifetime</li></ul></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">Credentials</div>
+    <h2>Code calls the API; it never holds the key</h2>
+    <p class="sub">When code in a sandbox must call an API, Substrate's egress gateway puts the key into the request on
+      its way out. Tried on kind with a model provider's key: the call worked, and the key was in no file, response or
+      snapshot of the sandbox. Administrators decide which hosts and keys a sandbox task may use; the model cannot.</p>
+    <svg viewBox="0 0 1040 250" width="100%" role="img" aria-label="Credential injection at the egress gateway" style="margin-top:10px">
+        <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5d6678"/></marker></defs>
+        <rect x="10" y="40" width="220" height="120" rx="14" fill="#e8f7f1" stroke="#12805c" stroke-width="2"/>
+        <text x="28" y="68" font-size="15" font-weight="800" fill="#12805c">Sandbox</text>
+        <text x="28" y="94" font-size="13" fill="#172033">python3 call_api.py</text>
+        <text x="28" y="116" font-size="12.5" fill="#172033">Authorization: placeholder</text>
+        <text x="28" y="140" font-size="12" fill="#b42318">no key, no network of its own</text>
+        <rect x="300" y="40" width="260" height="120" rx="14" fill="#f3efff" stroke="#6941c6" stroke-width="2"/>
+        <text x="318" y="68" font-size="15" font-weight="800" fill="#6941c6">Substrate egress gateway</text>
+        <text x="318" y="94" font-size="13" fill="#172033">1. Host allowed for this sandbox?</text>
+        <text x="318" y="116" font-size="13" fill="#172033">2. Fetch the key, swap the header</text>
+        <text x="318" y="138" font-size="13" fill="#172033">3. New TLS connection upstream</text>
+        <rect x="300" y="190" width="260" height="52" rx="12" fill="#fff4df" stroke="#a15c00" stroke-width="2"/>
+        <text x="318" y="213" font-size="13" font-weight="700" fill="#a15c00">Credential provider</text>
+        <text x="318" y="232" font-size="12" fill="#172033">may this atespace read that Secret?</text>
+        <rect x="640" y="190" width="290" height="52" rx="12" fill="#fff" stroke="#9aa7bd" stroke-width="2"/>
+        <text x="658" y="213" font-size="13" font-weight="700" fill="#172033">Kubernetes Secret</text>
+        <text x="658" y="232" font-size="12" fill="#5d6678">c8-sandbox-credentials/openrouter</text>
+        <rect x="640" y="40" width="380" height="120" rx="14" fill="#fff" stroke="#245dd8" stroke-width="2"/>
+        <text x="658" y="68" font-size="15" font-weight="800" fill="#245dd8">eu.openrouter.ai</text>
+        <text x="658" y="94" font-size="13" fill="#172033">Authorization: Bearer sk-or-…</text>
+        <text x="658" y="116" font-size="12.5" fill="#5d6678">the only place the key travels to</text>
+        <line x1="230" y1="100" x2="298" y2="100" stroke="#5d6678" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="560" y1="100" x2="638" y2="100" stroke="#5d6678" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="430" y1="160" x2="430" y2="188" stroke="#5d6678" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="560" y1="216" x2="638" y2="216" stroke="#5d6678" stroke-width="2" marker-end="url(#ar)"/>
+        <text x="300" y="26" font-size="12" fill="#5d6678">The sandbox trusts the gateway's CA through a trust bundle Substrate mounts; the gateway reads the request.</text>
+      </svg>
+    <p class="label">Details: <code>docs/demo/sandbox-secrets.md</code>, <code>examples/secrets/</code>.</p>
+  </section>
+    <nav class="pager" id="pager"></nav>
+  </main>
+</div>
+<script src="nav.js"></script>
+</body>
+</html>

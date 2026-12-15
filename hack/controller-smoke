@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Live check of the sandbox controller: deploys it with short timings, then follows one sandbox through idle suspend,
+# lifetime expiry (tombstone) and tombstone deletion. Restores the default timings at the end.
+#
+# Usage: hack/controller-smoke --kubeconfig PATH --context NAME [--image REF] [--wake-by-resume]
+#
+# Without --image it builds the controller and pushes it to kind's local registry; with --image, for example
+# ghcr.io/sijoma/c8-agentic-sandbox-k8s/sandbox-controller:main on a managed cluster, it deploys that image.
+# The actor is woken by a request through kubectl ate proxy; --wake-by-resume resumes it with kubectl ate instead, for
+# GKE, where the proxy of Substrate v1.0.1 cannot get its client certificate.
+# Takes about four minutes. Changes the cluster like hack/m2-conformance, for the sandbox-controller identity.
+
+set -Eeuo pipefail
+
+KUBECONFIG_FILE=""
+KUBE_CONTEXT=""
+image_ref=""
+wake_by_resume=false
+while (($#)); do
+  case "$1" in
+    --kubeconfig) KUBECONFIG_FILE="$2"; shift 2 ;;
+    --context) KUBE_CONTEXT="$2"; shift 2 ;;
+    --image) image_ref="$2"; shift 2 ;;
+    --wake-by-resume) wake_by_resume=true; shift ;;
+    -h | --help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "${KUBECONFIG_FILE}" && -n "${KUBE_CONTEXT}" ]] || { printf 'error: --kubeconfig and --context are required\n' >&2; exit 2; }
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=hack/lib/kind.sh
+source "${root}/hack/lib/kind.sh"
+
+idle=20s
+lifetime=150s
+retention=30s
+actor="ctl-smoke-$(date +%s)"
+failures=0
+proxy_pid=""
+
+deploy() {
+  # shellcheck disable=SC2016 # envsubst takes the variable names literally
+  CONTROLLER_IMAGE="${image}" IDLE_TIMEOUT="$1" LIFETIME="$2" TOMBSTONE_RETENTION="$3" \
+    envsubst '${CONTROLLER_IMAGE} ${IDLE_TIMEOUT} ${LIFETIME} ${TOMBSTONE_RETENTION}' \
+    <"${root}/deploy/kind/controller.yaml" | kind_k apply -f - >/dev/null
+  kind_k -n c8-connector rollout status deploy/sandbox-controller --timeout=120s >/dev/null
+}
+
+cleanup() {
+  # Each step may fail, for example kill after the proxy died; under set -e that must not skip the restore.
+  if [[ -n "${proxy_pid}" ]]; then kill "${proxy_pid}" 2>/dev/null || true; fi
+  kind_ate delete actor "${actor}" -a c8-poc >/dev/null 2>&1 || true
+  if [[ -n "${image:-}" ]]; then
+    printf '>> Restoring the default timings\n'
+    deploy 2m 168h 24h
+  fi
+}
+trap cleanup EXIT
+
+actor_json() { kind_ate get actor "${actor}" -a c8-poc -o json 2>/dev/null || true; }
+state() {
+  local json
+  json="$(actor_json)"
+  # A deleted actor gives no JSON at all.
+  if jq -e . >/dev/null 2>&1 <<<"${json}"; then
+    jq -r '.status.state // "UNKNOWN"' <<<"${json}"
+  else
+    printf 'GONE\n'
+  fi
+}
+tombstoned() { actor_json | jq -r '.workerSelector.matchLabels["camunda.io/tombstone"] // "false"'; }
+
+# wait_for DESCRIPTION SECONDS COMMAND...: polls until COMMAND succeeds, then prints PASS with the time taken.
+wait_for() {
+  local what="$1" limit="$2" started
+  shift 2
+  started="$(date +%s)"
+  while (($(date +%s) - started < limit)); do
+    if "$@"; then
+      printf 'PASS  %s after %ss\n' "${what}" "$(($(date +%s) - started))"
+      return
+    fi
+    sleep 2
+  done
+  printf 'FAIL  %s within %ss (state %s, tombstoned %s)\n' "${what}" "${limit}" "$(state)" "$(tombstoned)"
+  failures=$((failures + 1))
+}
+
+printf '>> Deploying the controller (idle %s, lifetime %s, retention %s)\n' "${idle}" "${lifetime}" "${retention}"
+image="${image_ref:-$(push_image controller/Dockerfile c8-sandbox-controller)}"
+ensure_editor c8-poc "user:system:serviceaccount:c8-connector:sandbox-controller"
+ensure_router_allows "spiffe://cluster.local/ns/c8-connector/sa/sandbox-controller"
+kind_k get namespace c8-connector >/dev/null 2>&1 ||
+  kind_k create namespace c8-connector >/dev/null
+kind_k label namespace c8-connector ate.dev/api-access=true --overwrite >/dev/null
+deploy "${idle}" "${lifetime}" "${retention}"
+
+printf '>> Following actor %s\n' "${actor}"
+kind_ate create actor "${actor}" -a c8-poc --template py312-v1 >/dev/null
+created="$(date +%s)"
+if [[ "${wake_by_resume}" == true ]]; then
+  # Resuming runs the actor without a request. sandboxd's last activity is then that of the snapshot it was restored
+  # from, so the actor is idle at once; the idle check still has to wait for the controller's next pass.
+  kind_ate resume actor "${actor}" -a c8-poc >/dev/null
+else
+  kubectl ate --kubeconfig "${KUBECONFIG_FILE}" --context "${KUBE_CONTEXT}" proxy actor "${actor}" -a c8-poc 18095:80 \
+    >/dev/null 2>&1 &
+  proxy_pid=$!
+  for _ in $(seq 1 60); do curl -fsS http://127.0.0.1:18095/v1/readyz >/dev/null 2>&1 && break; sleep 1; done
+  # A work request sets sandboxd's last activity; readyz does not count.
+  jq -n '{command: "true", timeoutSeconds: 5}' |
+    curl -fsS -X POST --data-binary @- http://127.0.0.1:18095/v1/exec >/dev/null
+  kill "${proxy_pid}"; wait "${proxy_pid}" 2>/dev/null || true; proxy_pid=""
+fi
+check() {
+  local what="$1" want="$2" got
+  got="$(state)"
+  if [[ "${got}" == "${want}" ]]; then
+    printf 'PASS  %s\n' "${what}"
+  else
+    printf 'FAIL  %s: state %s\n' "${what}" "${got}"
+    failures=$((failures + 1))
+  fi
+}
+check "actor runs after it is woken" ACTOR_STATE_RUNNING
+
+is_suspended() { [[ "$(state)" == ACTOR_STATE_SUSPENDED ]]; }
+wait_for "idle actor suspended (idle 20s + 10s pass)" 60 is_suspended
+
+# The controller must not wake it: a status request through the router would resume it.
+sleep 25
+check "stays suspended across further passes" ACTOR_STATE_SUSPENDED
+
+is_tombstoned() { [[ "$(tombstoned)" == true ]]; }
+remaining=$((150 - ($(date +%s) - created) + 40))
+wait_for "expired actor tombstoned (lifetime 150s)" "${remaining}" is_tombstoned
+
+is_gone() { [[ "$(state)" == GONE ]]; }
+wait_for "tombstone deleted after its retention (30s)" 90 is_gone
+
+printf '\n>> Controller log\n'
+kind_k -n c8-connector logs deploy/sandbox-controller --tail=20 | jq -c 'del(.time)' 2>/dev/null || true
+printf '\nSummary: %d failure(s)\n' "${failures}"
+((failures == 0))

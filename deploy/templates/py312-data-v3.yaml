@@ -1,0 +1,50 @@
+# ActorTemplate py312-data-v3: py312-data-v2 at the default sandbox size, 500 millicores and 512 MiB, one size for every
+# task (docs/demo/tenancy-and-limits.md). Created with
+#   kubectl ate create actor-template -f deploy/templates/py312-data-v3.yaml
+# after ${SANDBOX_IMAGE} is replaced with an image reference pinned by digest (images/py312-data).
+metadata:
+  atespace: c8-poc
+  name: py312-data-v3
+workerSelector:
+  matchLabels:
+    camunda.io/pool: sandbox
+containers:
+- name: sandbox
+  image: ${SANDBOX_IMAGE}
+  env:
+  # Python's ssl and urllib, curl and pip read SSL_CERT_FILE; requests reads REQUESTS_CA_BUNDLE.
+  - name: SSL_CERT_FILE
+    value: /run/ate/egress-trust-bundle/trust-bundle.pem
+  - name: REQUESTS_CA_BUNDLE
+    value: /run/ate/egress-trust-bundle/trust-bundle.pem
+  securityContext:
+    capabilities:
+      drop:
+      - ALL
+  wakeupProbe:
+    httpGet:
+      path: /v1/readyz
+      port: 80
+  volumeMounts:
+  - name: workspace
+    mountPath: /workspace
+  - name: system-info
+    mountPath: /run/ate/egress-trust-bundle
+resources:
+  limits:
+    cpuMillicores: 500
+    memoryBytes: 536870912
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+volumes:
+- name: workspace
+  durableDir: {}
+# The gateway's interception CA and the public roots, mounted by Substrate; never baked into the image (it rotates).
+- name: system-info
+  systemInfo:
+    dataSources:
+    - trustBundle:
+        names:
+        - egress-mitm.ate.dev
+        - system-roots.ate.dev
+        path: trust-bundle.pem

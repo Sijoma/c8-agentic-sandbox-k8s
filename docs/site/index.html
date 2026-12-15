@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Overview · Agent sandboxes for Camunda</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body data-page="index.html">
+<div class="layout">
+  <aside id="nav"></aside>
+  <main>
+<header>
+    <div class="eyebrow">Exploration · Camunda AI Agent · status 14 December 2026</div>
+    <h1>Agents that compute with real data, inside governed processes.</h1>
+    <p class="lede">Can the Camunda AI Agent run code its model writes, in an isolated sandbox that lives as long as the
+      process? We built a sandbox connector on Agent Substrate, an open-source sandbox runtime for Kubernetes, and tried
+      it on a local cluster and a managed one. A proof of concept, not an official Camunda project.</p>
+    <div class="grid3" style="margin-top:22px">
+      <div class="card"><span class="pill done">Works</span><div class="metric">11 / 11</div><div class="label">Protocol conformance checks, on kind and on a managed cluster</div></div>
+      <div class="card"><span class="pill done">Fast</span><div class="metric">165 ms</div><div class="label">First call (p50): create a sandbox and run code</div></div>
+      <div class="card"><span class="pill done">Survives waits</span><div class="metric">0.2 s</div><div class="label">to resume a suspended sandbox when the process continues</div></div>
+    </div>
+  </header>
+
+  <section>
+    <div class="eyebrow">Why it is interesting</div>
+    <h2>A sandbox inside the process</h2>
+    <div class="grid3">
+      <div class="card"><h3>Real data instead of guesses</h3><p>Documents from the process go into the sandbox; reports,
+        charts and spreadsheets come back as Camunda documents. In the demo the total computed by code was exact; the
+        model's own prose, without code, was off by a factor of 67.</p></div>
+      <div class="card"><h3>State across long waits</h3><p>While a person reviews, the sandbox is suspended to a
+        snapshot: no CPU, no memory. When the process continues, the agent finds its data and scripts again.</p></div>
+      <div class="card"><h3>Safe with code nobody wrote</h3><p>Model-written code runs in gVisor, with no network and no
+        credentials by default. Where code must call an API, the key is added on the way out; the sandbox never holds
+        it (tried on kind).</p></div>
+    </div>
+    <div class="callout ok">In one line: Camunda orchestrates the agent, the people and the data; the sandbox gives the
+      agent a safe place to compute that survives the process's waits.</div>
+  </section>
+
+  <section>
+    <div class="eyebrow">Why Substrate</div>
+    <h2>A sandbox that remembers, and costs nothing while it waits</h2>
+    <p class="sub">An agent in a process works for seconds, then waits hours or days for a person, then works again. Three
+      ways to give it a sandbox over that one review:</p>
+    <svg viewBox="0 0 1040 360" width="100%" role="img" aria-label="Three ways to run a sandbox across a review that waits for a person">
+      <defs>
+        <pattern id="snap" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <rect width="8" height="8" fill="#f3efff"/><line x1="0" y1="0" x2="0" y2="8" stroke="#c9b8f5" stroke-width="3"/></pattern>
+      </defs>
+      <!-- phases -->
+      <text x="275" y="24" font-size="13" font-weight="700" fill="#172033" text-anchor="middle">Agent works</text>
+      <text x="275" y="42" font-size="12" fill="#5d6678" text-anchor="middle">seconds</text>
+      <text x="565" y="24" font-size="13" font-weight="700" fill="#172033" text-anchor="middle">Person reviews</text>
+      <text x="565" y="42" font-size="12" fill="#5d6678" text-anchor="middle">hours or days</text>
+      <text x="855" y="24" font-size="13" font-weight="700" fill="#172033" text-anchor="middle">Follow-up</text>
+      <text x="855" y="42" font-size="12" fill="#5d6678" text-anchor="middle">seconds</text>
+      <text x="970" y="24" font-size="13" font-weight="700" fill="#172033" text-anchor="middle">Approve</text>
+      <g stroke="#d9dee8" stroke-dasharray="4 4"><line x1="330" y1="52" x2="330" y2="330"/><line x1="800" y1="52" x2="800" y2="330"/><line x1="910" y1="52" x2="910" y2="330"/></g>
+      <!-- lane 1 -->
+      <text x="10" y="90" font-size="14" font-weight="800" fill="#172033">A new container</text>
+      <text x="10" y="108" font-size="14" font-weight="800" fill="#172033">per call</text>
+      <text x="10" y="128" font-size="12" fill="#b42318">forgets everything</text>
+      <rect x="230" y="78" width="90" height="40" rx="8" fill="#12805c"/>
+      <text x="275" y="103" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">runs</text>
+      <line x1="330" y1="98" x2="800" y2="98" stroke="#d9dee8" stroke-width="2" stroke-dasharray="2 6"/>
+      <text x="565" y="92" font-size="12" fill="#5d6678" text-anchor="middle">nothing kept</text>
+      <rect x="810" y="78" width="90" height="40" rx="8" fill="#12805c"/>
+      <text x="855" y="103" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">runs</text>
+      <text x="855" y="136" font-size="12" fill="#b42318" text-anchor="middle">starts empty: data, scripts</text>
+      <text x="855" y="151" font-size="12" fill="#b42318" text-anchor="middle">and results gone</text>
+      <!-- lane 2 -->
+      <text x="10" y="190" font-size="14" font-weight="800" fill="#172033">A container</text>
+      <text x="10" y="208" font-size="14" font-weight="800" fill="#172033">kept running</text>
+      <text x="10" y="228" font-size="12" fill="#a15c00">always on</text>
+      <rect x="230" y="178" width="670" height="40" rx="8" fill="#fff4df" stroke="#a15c00" stroke-width="2"/>
+      <rect x="230" y="178" width="90" height="40" rx="8" fill="#12805c"/>
+      <rect x="810" y="178" width="90" height="40" rx="8" fill="#12805c"/>
+      <text x="565" y="203" font-size="12.5" font-weight="700" fill="#a15c00" text-anchor="middle">idle, holding CPU and memory the whole review</text>
+      <!-- lane 3 -->
+      <text x="10" y="276" font-size="14" font-weight="800" fill="#6941c6">Substrate</text>
+      <text x="10" y="294" font-size="14" font-weight="800" fill="#6941c6">sandbox</text>
+      <text x="10" y="314" font-size="12" fill="#12805c">remembers, runs only to work</text>
+      <rect x="230" y="264" width="90" height="40" rx="8" fill="#12805c"/>
+      <text x="275" y="289" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">runs</text>
+      <rect x="322" y="264" width="30" height="40" rx="6" fill="#e8f7f1" stroke="#12805c"/>
+      <rect x="356" y="264" width="440" height="40" rx="8" fill="url(#snap)" stroke="#6941c6" stroke-width="2"/>
+      <text x="576" y="289" font-size="12.5" font-weight="700" fill="#6941c6" text-anchor="middle">snapshot in object storage: no CPU, no memory</text>
+      <text x="337" y="322" font-size="11" fill="#5d6678" text-anchor="middle">30 s idle</text>
+      <rect x="810" y="264" width="90" height="40" rx="8" fill="#12805c"/>
+      <text x="855" y="289" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">runs</text>
+      <text x="855" y="322" font-size="12" fill="#12805c" text-anchor="middle">resumed in 0.2 s,</text>
+      <text x="855" y="337" font-size="12" fill="#12805c" text-anchor="middle">files in place</text>
+      <circle cx="925" cy="284" r="9" fill="#fff" stroke="#172033" stroke-width="3"/>
+      <text x="942" y="289" font-size="12" fill="#172033">ended</text>
+    </svg>
+    <p class="label">In the recorded demo run the sandbox worked about 15 seconds per round. With a review that takes a day,
+      it would run about 0.2 % of the time.</p>
+
+    <h3 style="margin-top:20px">What Substrate brings, so we did not build it</h3>
+    <div class="grid4">
+      <div class="card"><span class="pill vio">Suspend, resume</span><p>Memory and files to a snapshot in object storage,
+        back on the next call: 287 ms to suspend, 165 ms to resume (p50).</p></div>
+      <div class="card"><span class="pill risk">Isolation</span><p>gVisor workers on their own nodes; no network and no
+        credentials by default. 13 of 13 isolation checks.</p></div>
+      <div class="card"><span class="pill gate">Keys at the egress</span><p>The gateway adds an API key on the way out;
+        code uses the API and never holds the key.</p></div>
+      <div class="card"><span class="pill done">Any Kubernetes</span><p>Open source, no cloud services. Ran on a local
+        kind cluster and a managed one.</p></div>
+    </div>
+    <p class="label" style="margin-top:10px">Built in this project on top: the connector, <code>sandboxd</code> inside the
+      sandbox, and the controller that suspends and ends sandboxes.</p>
+  </section>
+    <nav class="pager" id="pager"></nav>
+  </main>
+</div>
+<script src="nav.js"></script>
+</body>
+</html>

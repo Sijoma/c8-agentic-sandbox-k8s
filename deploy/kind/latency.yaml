@@ -1,0 +1,74 @@
+# Latency Job (SPEC.md M4): LatencyMain from the conformance image, with the connector's credentials, after
+# deploy/kind/conformance.yaml has created the namespace and the ServiceAccount. ${CONFORMANCE_IMAGE} must contain
+# LatencyMain. LATENCY_COUNT sandboxes run one at a time.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: latency
+  namespace: c8-connector
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      serviceAccountName: connector
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+      - name: latency
+        command: ["java", "-cp", "classes:test-classes:dependency/*", "io.camunda.connector.sandbox.substrate.conformance.LatencyMain"]
+        image: ${CONFORMANCE_IMAGE}
+        env:
+        - name: LATENCY_COUNT
+          value: "100"
+        - name: SUBSTRATE_API_TARGET
+          value: dns:///api.ate-system.svc:443
+        - name: SUBSTRATE_API_SERVER_NAME
+          value: api.ate-system.svc
+        - name: SUBSTRATE_API_TOKEN_FILE
+          value: /run/substrate/api/token
+        - name: SUBSTRATE_ROUTER_URI
+          value: https://atenet-router.ate-system.svc
+        - name: SUBSTRATE_SERVICE_TRUST_BUNDLE
+          value: /run/substrate/router/service-ca.pem
+        - name: SUBSTRATE_ROUTER_CLIENT_CREDENTIALS
+          value: /run/substrate/router/credential-bundle.pem
+        - name: SUBSTRATE_ATESPACE
+          value: c8-poc
+        - name: SUBSTRATE_TEMPLATE
+          value: py312-v1
+        - name: SUBSTRATE_LIFETIME
+          value: P7D
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: api
+          mountPath: /run/substrate/api
+          readOnly: true
+        - name: router
+          mountPath: /run/substrate/router
+          readOnly: true
+      volumes:
+      - name: api
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: api.ate-system.svc
+              expirationSeconds: 3600
+              path: token
+      - name: router
+        projected:
+          sources:
+          - podCertificate:
+              signerName: podidentity.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: service-ca.pem

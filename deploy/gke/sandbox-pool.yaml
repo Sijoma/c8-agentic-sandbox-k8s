@@ -1,0 +1,39 @@
+# Sandbox worker pool on a GKE cluster: the workers run only on the dedicated
+# sandbox node pool (n2-standard-4, labelled camunda.io/sandbox=true, tainted ate.dev/sandboxClass=gvisor:NoSchedule).
+# Substrate adds the toleration for its class taint to worker pods itself; the selector keeps them off every other node.
+# The ActorTemplate is deploy/templates/py312-v1.yaml, created through the Substrate API.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: c8-sandbox
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: sandbox
+  namespace: c8-sandbox
+  labels:
+    camunda.io/pool: sandbox
+spec:
+  replicas: 2
+  # Release tags of agent-substrate/substrate are immutable once published.
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1
+  sandboxClasses:
+  - name: gvisor
+  template:
+    nodeSelector:
+      camunda.io/sandbox: "true"
+    tolerations:
+    - key: ate.dev/sandboxClass
+      operator: Equal
+      value: gvisor
+      effect: NoSchedule
+    # Capacity comes from the limits: each worker holds about five 1 GiB py312-v1 actors. Two workers fit one
+    # n2-standard-4 node; the pool autoscales to three nodes.
+    resources:
+      limits:
+        cpu: "1500m"
+        memory: 6Gi
+      requests:
+        cpu: "1"
+        memory: 6Gi

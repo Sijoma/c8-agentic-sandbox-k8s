@@ -1,0 +1,32 @@
+# ActorTemplate py312-data-v1: py312-v1 with pandas, matplotlib and openpyxl (images/py312-data), created with
+#   kubectl ate create actor-template -f deploy/templates/py312-data-v1.yaml
+# after ${SANDBOX_IMAGE} is replaced with an image reference pinned by digest.
+metadata:
+  atespace: c8-poc
+  name: py312-data-v1
+workerSelector:
+  matchLabels:
+    camunda.io/pool: sandbox
+containers:
+- name: sandbox
+  image: ${SANDBOX_IMAGE}
+  securityContext:
+    capabilities:
+      drop:
+      - ALL
+  wakeupProbe:
+    httpGet:
+      path: /v1/readyz
+      port: 80
+  volumeMounts:
+  - name: workspace
+    mountPath: /workspace
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 1073741824
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+volumes:
+- name: workspace
+  durableDir: {}

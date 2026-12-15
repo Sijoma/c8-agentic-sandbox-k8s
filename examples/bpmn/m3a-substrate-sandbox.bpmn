@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  M3a: the Substrate sandbox connector in Camunda, driven by modeled tasks instead of the AI Agent (SPEC.md M3a).
+  Start variables:
+    requestKey    a new string per instance, the protocol request key
+    script        a Camunda document reference to a Python script that prints a report
+    waitDuration  ISO 8601 duration, longer than the controller's idle timeout plus one pass (for example PT3M)
+  Each task uses the "Standalone" mode of the element template: data.toolCall in, a result variable out.
+-->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="m3a-definitions" targetNamespace="http://camunda.org/examples"
+                  modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.10.0">
+  <bpmn:process id="substrate-sandbox-m3a" name="Substrate sandbox M3a" isExecutable="true">
+    <bpmn:startEvent id="start">
+      <bpmn:outgoing>f1</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:serviceTask id="run" name="Run the script" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, command: &quot;python3 analyze.py &gt; report.txt&quot;, inputs: [{path: &quot;analyze.py&quot;, document: script}], outputs: [&quot;report.txt&quot;]}" target="data.toolCall" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="run" />
+          <zeebe:header key="retryBackoff" value="PT10S" />
+        </zeebe:taskHeaders>
+        <zeebe:properties>
+          <zeebe:property name="sandboxMode" value="standalone" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f1</bpmn:incoming>
+      <bpmn:outgoing>f2</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="again" name="Run again with the handle" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, handle: run.handle, command: &quot;echo second-run &gt;&gt; report.txt; wc -l &lt; report.txt&quot;, outputs: [&quot;report.txt&quot;, &quot;missing.txt&quot;]}" target="data.toolCall" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="again" />
+          <zeebe:header key="retryBackoff" value="PT10S" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f2</bpmn:incoming>
+      <bpmn:outgoing>f3</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:intermediateCatchEvent id="wait" name="Wait past the idle timeout">
+      <bpmn:incoming>f3</bpmn:incoming>
+      <bpmn:outgoing>f4</bpmn:outgoing>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="bpmn:tFormalExpression">=waitDuration</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="afterWait" name="Read the files after the wait" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, handle: run.handle, command: &quot;cat report.txt&quot;}" target="data.toolCall" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="afterWait" />
+          <zeebe:header key="retryBackoff" value="PT10S" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f4</bpmn:incoming>
+      <bpmn:outgoing>f5</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="terminate" name="End the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &quot;terminate&quot;, handle: run.handle}" target="data.toolCall" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="terminated" />
+          <zeebe:header key="retryBackoff" value="PT10S" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f5</bpmn:incoming>
+      <bpmn:outgoing>f6</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="afterTerminate" name="Call the ended sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, handle: run.handle, command: &quot;true&quot;}" target="data.toolCall" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="afterTerminate" />
+          <zeebe:header key="retryBackoff" value="PT10S" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f6</bpmn:incoming>
+      <bpmn:outgoing>f7</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="end">
+      <bpmn:incoming>f7</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="run" />
+    <bpmn:sequenceFlow id="f2" sourceRef="run" targetRef="again" />
+    <bpmn:sequenceFlow id="f3" sourceRef="again" targetRef="wait" />
+    <bpmn:sequenceFlow id="f4" sourceRef="wait" targetRef="afterWait" />
+    <bpmn:sequenceFlow id="f5" sourceRef="afterWait" targetRef="terminate" />
+    <bpmn:sequenceFlow id="f6" sourceRef="terminate" targetRef="afterTerminate" />
+    <bpmn:sequenceFlow id="f7" sourceRef="afterTerminate" targetRef="end" />
+  </bpmn:process>
+</bpmn:definitions>

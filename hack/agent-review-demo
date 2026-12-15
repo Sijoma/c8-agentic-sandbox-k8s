@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Agent review demo on kind with a recorded timeline (docs/demo/): uploads examples/data/bookings-2026h1.csv, starts
+# examples/bpmn/agent-review-demo.bpmn, lets the agent analyse it, waits at the review until the controller has suspended
+# the sandbox, sends a follow-up as the reviewer, then approves. Meanwhile it samples the process's active steps and the
+# sandbox's state about twice a second, and writes a timeline that hack/render-timeline turns into a page.
+#
+# Usage: hack/agent-review-demo --kubeconfig PATH --context NAME [--out FILE] [--follow-up TEXT]
+#
+# Needs Camunda from hack/m3a-kind, the Secret camunda/openrouter (see hack/agent-demo), the ActorTemplate py312-data-v1
+# (deploy/templates/py312-data-v1.yaml, image images/py312-data) and the connectors runtime on that template
+# (CAMUNDA_CONNECTOR_SUBSTRATE_TEMPLATE=py312-data-v1). The timeline (default /tmp/agent-review-timeline.json) holds
+# process steps, sandbox states and the tool calls' exit codes, no command output.
+
+set -Eeuo pipefail
+
+KUBECONFIG_FILE=""
+KUBE_CONTEXT=""
+out="/tmp/agent-review-timeline.json"
+prompt="Review our bookings for January to June 2026. What did we spend, on what, and where? Find anything a controller should look at before closing the half year: errors, risks, unusual patterns. Give me a short report and a chart of spending by month."
+follow_up="Looks inaccurate. Recompute every number with code and print it. Check for duplicate payments, unusual vendors or payment patterns, and bookings that are not real expenses, and give me the totals with and without them as an Excel file."
+while (($#)); do
+  case "$1" in
+    --kubeconfig) KUBECONFIG_FILE="$2"; shift 2 ;;
+    --context) KUBE_CONTEXT="$2"; shift 2 ;;
+    --out) out="$2"; shift 2 ;;
+    --follow-up) follow_up="$2"; shift 2 ;;
+    -h | --help) sed -n '2,14p' "$0"; exit 0 ;;
+    *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "${KUBECONFIG_FILE}" && -n "${KUBE_CONTEXT}" ]] || { printf 'error: --kubeconfig and --context are required\n' >&2; exit 2; }
+((BASH_VERSINFO[0] >= 5)) || { printf 'error: bash 5 is required for EPOCHREALTIME\n' >&2; exit 2; }
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=hack/lib/kind.sh
+source "${root}/hack/lib/kind.sh"
+port=18090
+ate_port=18445
+api="http://127.0.0.1:${port}"
+work="$(mktemp -d)"
+pids=()
+cleanup() {
+  local p
+  for p in "${pids[@]}"; do kill "${p}" 2>/dev/null || true; done
+  rm -rf "${work}"
+}
+trap cleanup EXIT
+
+kind_k -n camunda get secret openrouter >/dev/null 2>&1 || { printf 'error: no Secret camunda/openrouter\n' >&2; exit 1; }
+[[ "$(kind_k -n camunda get deploy camunda-connectors -o json |
+  jq -r '.spec.template.spec.containers[0].env[] | select(.name == "CAMUNDA_CONNECTOR_SUBSTRATE_TEMPLATE") | .value')" == py312-data-v1 ]] ||
+  { printf 'error: the connectors runtime must use the template py312-data-v1\n' >&2; exit 1; }
+kind_k -n camunda port-forward svc/camunda-zeebe-gateway "${port}:8080" >/dev/null 2>&1 &
+pids+=($!)
+# One port-forward to ate-api for the sampler: a kubectl ate call costs about 0.4 s instead of a new tunnel each time.
+kind_k -n ate-system port-forward svc/api "${ate_port}:443" >/dev/null 2>&1 &
+pids+=($!)
+for _ in $(seq 1 30); do curl -fsS "${api}/v2/topology" >/dev/null 2>&1 && break; sleep 1; done
+ate_fast() {
+  kubectl ate --kubeconfig "${KUBECONFIG_FILE}" --context "${KUBE_CONTEXT}" --endpoint "localhost:${ate_port}" "$@" 2>/dev/null
+}
+
+post() { curl -fsS -X POST "${api}$1" -H 'Content-Type: application/json' --data-binary @-; }
+now() { printf '%s' "${EPOCHREALTIME}"; }
+event() { jq -nc --arg t "$(now)" --arg kind "$1" --arg text "$2" '{t: ($t | tonumber), kind: $kind, text: $text}' >>"${work}/events"; printf '%s  %s\n' "$(date +%T)" "$2"; }
+active() {
+  jq -n --arg pi "${instance}" '{filter: {processInstanceKey: $pi, state: "ACTIVE"}}' | post /v2/element-instances/search |
+    jq -c '[.items[].elementId] - ["loop", "decide"]'
+}
+variable() {
+  jq -n --arg pi "${instance}" --arg n "$1" '{filter: {processInstanceKey: $pi, name: $n}}' | post /v2/variables/search |
+    jq -r '.items[0].variableKey // empty' | { read -r key && curl -fsS "${api}/v2/variables/${key}" | jq -r '.value'; } || true
+}
+user_task() {
+  jq -n --arg pi "${instance}" '{filter: {processInstanceKey: $pi, state: "CREATED"}}' | post /v2/user-tasks/search |
+    jq -r '.items[0].userTaskKey // empty'
+}
+
+curl -fsS -X POST "${api}/v2/deployments" -F "resources=@${root}/examples/bpmn/agent-review-demo.bpmn" \
+  -F "resources=@${root}/examples/bpmn/agent-review-form.form" >/dev/null
+document="$(curl -fsS -X POST "${api}/v2/documents" -F "file=@${root}/examples/data/bookings-2026h1.csv;type=text/csv")"
+request_key="review-demo-$(date +%s)"
+start="$(now)"
+instance="$(jq -n --argjson d "${document}" --arg p "${prompt}" --arg k "${request_key}" \
+  '{processDefinitionId: "agent-review-demo", variables: {dataset: $d, userPrompt: $p, requestKey: $k}}' |
+  post /v2/process-instances | jq -r .processInstanceKey)"
+: >"${work}/events"
+event start "Process ${instance} started with bookings-2026h1.csv"
+
+# Sampler: the process's active steps and the sandbox's state, about twice a second, until the file stop appears.
+(
+  actor=""
+  while [[ ! -e "${work}/stop" ]]; do
+    if [[ -z "${actor}" ]]; then
+      handle="$(variable sandboxHandle | jq -r '. // empty' 2>/dev/null || true)"
+      actor="$(cut -d/ -f2 <<<"${handle}")"
+    fi
+    state="NONE"
+    [[ -n "${actor}" ]] && state="$(ate_fast get actor "${actor}" -a c8-poc -o json | jq -r '.status.state // "GONE"' || printf 'GONE')"
+    [[ -z "${state}" ]] && state="GONE"
+    jq -nc --arg t "$(now)" --arg s "${state#ACTOR_STATE_}" --argjson a "$(active 2>/dev/null || printf '[]')" \
+      '{t: ($t | tonumber), sandbox: $s, active: $a}' >>"${work}/samples"
+    sleep 0.3
+  done
+) &
+pids+=($!)
+
+wait_for() { # wait_for DESCRIPTION SECONDS COMMAND...
+  local what="$1" limit="$2" begun
+  shift 2
+  begun="$(date +%s)"
+  until "$@"; do
+    (($(date +%s) - begun < limit)) || { printf 'error: no %s within %ss\n' "${what}" "${limit}" >&2; exit 1; }
+    sleep 1
+  done
+}
+at_review() { [[ -n "$(user_task)" ]]; }
+incident_free() {
+  local inc
+  inc="$(jq -n --arg pi "${instance}" '{filter: {processInstanceKey: $pi, state: "ACTIVE"}}' | post /v2/incidents/search |
+    jq -r '[.items[]? | "\(.elementId): \(.errorMessage)"] | join("; ")')"
+  [[ -z "${inc}" ]] || { printf 'Incident: %s\n' "${inc}" >&2; exit 1; }
+}
+review_ready() { incident_free; at_review; }
+sandbox_state() {
+  local h
+  h="$(variable sandboxHandle | jq -r '. // empty')"
+  ate_fast get actor "$(cut -d/ -f2 <<<"${h}")" -a c8-poc -o json | jq -r '.status.state // "GONE"'
+}
+suspended() { [[ "$(sandbox_state)" == ACTOR_STATE_SUSPENDED ]]; }
+
+wait_for "first review" 600 review_ready
+event review "The agent's analysis is ready for review"
+event waiting "The reviewer takes their time; the controller suspends the idle sandbox"
+wait_for "suspended sandbox" 300 suspended
+event suspended "Sandbox suspended to a snapshot"
+sleep 20
+task="$(user_task)"
+jq -n --arg f "${follow_up}" '{variables: {followUpUserPrompt: $f, userSatisfied: false}}' |
+  post "/v2/user-tasks/${task}/completion" >/dev/null
+event follow-up "Reviewer: ${follow_up}"
+second_review() { review_ready && [[ "$(user_task)" != "${task}" ]]; }
+wait_for "second review" 600 second_review
+event review "The agent's second answer is ready for review"
+sleep 5
+jq -n '{variables: {followUpUserPrompt: null, userSatisfied: true}}' | post "/v2/user-tasks/$(user_task)/completion" >/dev/null
+event approve "Reviewer approves"
+completed() { incident_free; [[ "$(curl -fsS "${api}/v2/process-instances/${instance}" | jq -r .state)" == COMPLETED ]]; }
+wait_for "completion" 120 completed
+event end "Process completed; sandbox terminated"
+sleep 3
+touch "${work}/stop"
+sleep 1
+
+# Tool calls with their exit codes and whether their output shows a refused network attempt; no command output is kept.
+jq -n --arg pi "${instance}" '{filter: {processInstanceKey: $pi, name: "toolCallResult"}, page: {limit: 100}}' |
+  post /v2/variables/search | jq -r '.items[].variableKey' |
+  while read -r key; do
+    curl -fsS "${api}/v2/variables/${key}" | jq -c '{scope: .scopeKey, value: (.value | if type == "string" then fromjson else . end)}'
+  done | jq -s -c 'unique_by(.value.result.output) | sort_by(.scope | tonumber) | map({scope,
+      exitCode: .value.result.exitCode, timedOut: .value.result.timedOut,
+      files: [.value.result.outputs[]? | select(.document != null) | .path],
+      networkRefused: (.value.result.output // "" | test("URLError|Name or service not known|Temporary failure in name resolution|Network is unreachable|Connection refused|nodename nor servname"))})' \
+  >"${work}/calls"
+jq -n --arg pi "${instance}" '{filter: {processInstanceKey: $pi, elementId: "run_command", type: "SERVICE_TASK"}, page: {limit: 100}}' |
+  post /v2/element-instances/search | jq -c '[.items[] | {key: .elementInstanceKey, startDate, endDate}]' >"${work}/call_times"
+
+jq -n --arg instance "${instance}" --argjson start "${start}" \
+  --slurpfile events "${work}/events" --slurpfile samples "${work}/samples" \
+  --slurpfile calls "${work}/calls" --slurpfile callTimes "${work}/call_times" \
+  '{instance: $instance, start: $start, events: $events, samples: $samples, calls: $calls[0], callTimes: $callTimes[0]}' >"${out}"
+printf '\nTimeline: %s (%s samples). Render it with hack/render-timeline %s\n' "${out}" "$(wc -l <"${work}/samples" | tr -d ' ')" "${out}"

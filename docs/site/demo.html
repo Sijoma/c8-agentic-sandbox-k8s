@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo · Agent sandboxes for Camunda</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body data-page="demo.html">
+<div class="layout">
+  <aside id="nav"></aside>
+  <main>
+<section style="margin-top:0" id="demo">
+    <div class="eyebrow">Demo</div>
+    <h2>The bookings review, live on kind</h2>
+    <p class="sub">Camunda 8.10 with the AI Agent (model <code>gpt-oss-120b</code> through OpenRouter EU), this connector,
+      and Substrate with a sandbox image that has pandas and matplotlib.</p>
+    <div class="grid2">
+      <figure class="shot"><img src="../demo/operate/4-tasklist-review.png" alt="Tasklist review form"><figcaption>Tasklist: the
+        agent's findings and the files from its sandbox, among them a chart its code drew.</figcaption></figure>
+      <figure class="shot"><img src="../demo/operate/6-review-history.png" alt="Operate instance history"><figcaption>Operate: the
+        review loop, three agent rounds with their tool calls, the dataset as a document.</figcaption></figure>
+    </div>
+    <figure class="shot" style="margin-top:14px"><img src="../demo/operate/7b-sandbox-timeline-chart.png" alt="Sandbox timeline"><figcaption>
+      One run as a timeline: the sandbox works for seconds, idles until the idle timeout, sleeps while the reviewer
+      takes their time, and works again seconds after the follow-up (<a href="../demo/sandbox-timeline.html">page</a>,
+      <a href="../demo/sandbox-timeline-2.html">second run</a>).</figcaption></figure>
+    <div class="grid3" style="margin-top:14px">
+      <div class="card"><h3>What it showed</h3><ul><li>Documents in and out of the process</li><li>A person in the loop;
+        the sandbox's state kept across the wait</li><li>Every command and result in Operate</li></ul></div>
+      <div class="card"><h3>What it taught</h3><ul><li>Numbers from code were right; the model's prose without code was
+        not, and Operate showed which was which</li><li>The model ignored the planted injection; had it tried, the
+        sandbox has no network</li></ul></div>
+      <div class="card"><h3>Run it</h3><pre>hack/agent-review-demo \
+  --kubeconfig &lt;file&gt; \
+  --context kind-kind
+hack/render-timeline \
+  /tmp/agent-review-timeline.json</pre></div>
+    </div>
+  </section>
+    <nav class="pager" id="pager"></nav>
+  </main>
+</div>
+<script src="nav.js"></script>
+</body>
+</html>

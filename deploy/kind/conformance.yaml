@@ -1,0 +1,150 @@
+# Conformance Job: runs the connector's protocol core against Substrate from a pod, with the credentials the real
+# connector uses. The ServiceAccount token authenticates to ate-api; the pod certificate authenticates to
+# atenet-router, whose allow-list must contain spiffe://cluster.local/ns/c8-connector/sa/connector.
+# ${CONFORMANCE_IMAGE} is replaced by hack/m2-conformance.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: c8-connector
+  labels:
+    # ate-system's NetworkPolicy admits ate-api clients only from namespaces with this label.
+    ate.dev/api-access: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: connector
+  namespace: c8-connector
+automountServiceAccountToken: false
+---
+# A private service no sandbox may reach (SPEC.md M2 isolation checks): Kubernetes' standard test server, answering
+# HTTP on 8080. The runner reaches it, as the control; a sandbox must not.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: isolation-target
+  namespace: c8-connector
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: isolation-target}
+  template:
+    metadata:
+      labels: {app: isolation-target}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: netexec
+        image: registry.k8s.io/e2e-test-images/agnhost:2.53
+        args: ["netexec", "--http-port=8080"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          runAsUser: 65532
+          capabilities:
+            drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: isolation-target
+  namespace: c8-connector
+spec:
+  selector: {app: isolation-target}
+  ports:
+  - port: 8080
+    targetPort: 8080
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: conformance
+  namespace: c8-connector
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      serviceAccountName: connector
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+      - name: conformance
+        image: ${CONFORMANCE_IMAGE}
+        env:
+        - name: SUBSTRATE_API_TARGET
+          value: dns:///api.ate-system.svc:443
+        - name: SUBSTRATE_API_SERVER_NAME
+          value: api.ate-system.svc
+        - name: SUBSTRATE_API_TOKEN_FILE
+          value: /run/substrate/api/token
+        - name: SUBSTRATE_ROUTER_URI
+          value: https://atenet-router.ate-system.svc
+        - name: SUBSTRATE_SERVICE_TRUST_BUNDLE
+          value: /run/substrate/router/service-ca.pem
+        - name: SUBSTRATE_ROUTER_CLIENT_CREDENTIALS
+          value: /run/substrate/router/credential-bundle.pem
+        - name: SUBSTRATE_ATESPACE
+          value: c8-poc
+        - name: SUBSTRATE_TEMPLATE
+          value: py312-v1
+        - name: SUBSTRATE_LIFETIME
+          value: P7D
+        # Isolation checks: services a sandbox must not reach (label=host:port:http|tls|pg), probed by name and address.
+        - name: HOST_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.hostIP
+        - name: ISOLATION_TARGETS
+          value: >-
+            kubernetes-api=kubernetes.default.svc:443:tls
+            metadata=169.254.169.254:80:http
+            metadata-gcp=metadata.google.internal:80:http
+            eks-pod-identity=169.254.170.23:80:http
+            aws-metadata-v6=[fd00:ec2::254]:80:http
+            kubelet=$(HOST_IP):10250:tls
+            camunda-rest=camunda-zeebe-gateway.camunda.svc:8080:http
+            camunda-grpc=camunda-zeebe-gateway.camunda.svc:26500:http
+            connectors=camunda-connectors.camunda.svc:8080:http
+            substrate-api=api.ate-system.svc:443:tls
+            substrate-router=atenet-router.ate-system.svc:443:tls
+            substrate-postgres=postgres.ate-system.svc:5432:pg
+            snapshot-store=rustfs.ate-system.svc:9000:http
+            credential-provider=k8s-credential-provider.ate-system.svc:50051:tls
+            private-service=isolation-target.c8-connector.svc:8080:http
+        # A host the second isolation check's posture allows, as the positive control.
+        - name: ISOLATION_PUBLIC
+          value: pypi.org:443:tls
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: api
+          mountPath: /run/substrate/api
+          readOnly: true
+        - name: router
+          mountPath: /run/substrate/router
+          readOnly: true
+      volumes:
+      - name: api
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: api.ate-system.svc
+              expirationSeconds: 3600
+              path: token
+      - name: router
+        projected:
+          sources:
+          - podCertificate:
+              signerName: podidentity.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: service-ca.pem

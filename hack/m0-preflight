@@ -1,0 +1,408 @@
+#!/usr/bin/env bash
+# Read-only M0 preflight for a Kubernetes cluster that will host Substrate.
+#
+# It reads cluster metadata and sends one server-side dry-run Pod. It creates,
+# changes and deletes nothing, and never changes the kubeconfig.
+
+set -Eeuo pipefail
+
+readonly SUBSTRATE_K8S_MIN_MINOR=35
+readonly DEFAULT_SANDBOX_NODE_LABEL="camunda.io/sandbox=true"
+readonly SANDBOX_TAINT="ate.dev/sandboxClass=gvisor:NoSchedule"
+
+context=""
+kubeconfig="${KUBECONFIG:-}"
+sandbox_node_label="${DEFAULT_SANDBOX_NODE_LABEL}"
+dry_run_namespace=""
+skip_dry_run=false
+
+passes=0
+warnings=0
+failures=0
+
+usage() {
+  cat <<'EOF'
+Usage: hack/m0-preflight --context NAME [options]
+
+Read-only checks for the M0 Substrate deployment gate.
+
+Options:
+  --context NAME              Kubeconfig context to inspect (required)
+  --kubeconfig PATH           Kubeconfig file (default: KUBECONFIG or kubectl default)
+  --sandbox-node-label K=V    Label of dedicated sandbox nodes
+                              (default: camunda.io/sandbox=true)
+  --dry-run-namespace NAME    Namespace for the server-side dry-run Pod
+                              (default: ate-system when it exists, else default)
+  --skip-dry-run              Skip the server-side dry-run Pod
+  -h, --help                  Show this help
+
+Exit codes: 0 no failures, 1 at least one failure, 2 invalid use or missing tools.
+EOF
+}
+
+pass() {
+  passes=$((passes + 1))
+  printf 'PASS  %s\n' "$*"
+}
+
+warn() {
+  warnings=$((warnings + 1))
+  printf 'WARN  %s\n' "$*"
+}
+
+fail() {
+  failures=$((failures + 1))
+  printf 'FAIL  %s\n' "$*"
+}
+
+info() {
+  printf 'INFO  %s\n' "$*"
+}
+
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 2
+}
+
+while (($#)); do
+  case "$1" in
+    --context)
+      (($# >= 2)) || die "--context needs a value"
+      context="$2"
+      shift 2
+      ;;
+    --context=*)
+      context="${1#*=}"
+      shift
+      ;;
+    --kubeconfig)
+      (($# >= 2)) || die "--kubeconfig needs a value"
+      kubeconfig="$2"
+      shift 2
+      ;;
+    --kubeconfig=*)
+      kubeconfig="${1#*=}"
+      shift
+      ;;
+    --sandbox-node-label)
+      (($# >= 2)) || die "--sandbox-node-label needs a value"
+      sandbox_node_label="$2"
+      shift 2
+      ;;
+    --sandbox-node-label=*)
+      sandbox_node_label="${1#*=}"
+      shift
+      ;;
+    --dry-run-namespace)
+      (($# >= 2)) || die "--dry-run-namespace needs a value"
+      dry_run_namespace="$2"
+      shift 2
+      ;;
+    --dry-run-namespace=*)
+      dry_run_namespace="${1#*=}"
+      shift
+      ;;
+    --skip-dry-run)
+      skip_dry_run=true
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown argument: $1"
+      ;;
+  esac
+done
+
+[[ -n "${context}" ]] || die "--context is required"
+[[ "${sandbox_node_label}" == *=* ]] || die "--sandbox-node-label must be KEY=VALUE"
+sandbox_label_key="${sandbox_node_label%%=*}"
+sandbox_label_value="${sandbox_node_label#*=}"
+[[ -n "${sandbox_label_key}" && -n "${sandbox_label_value}" ]] || die "--sandbox-node-label must be KEY=VALUE"
+
+command -v kubectl >/dev/null 2>&1 || die "kubectl is required"
+command -v jq >/dev/null 2>&1 || die "jq is required"
+
+kubectl_args=()
+if [[ -n "${kubeconfig}" ]]; then
+  kubectl_args+=(--kubeconfig "${kubeconfig}")
+fi
+
+k() {
+  kubectl "${kubectl_args[@]}" "$@"
+}
+
+kc() {
+  kubectl "${kubectl_args[@]}" --context "${context}" "$@"
+}
+
+can_i() {
+  local verb="$1" resource="$2" namespace="${3:-}"
+  local answer
+  if [[ -n "${namespace}" ]]; then
+    answer="$(kc auth can-i "${verb}" "${resource}" -n "${namespace}" 2>/dev/null || true)"
+  else
+    answer="$(kc auth can-i "${verb}" "${resource}" 2>/dev/null || true)"
+  fi
+  if [[ "${answer}" == "yes" ]]; then
+    pass "RBAC allows ${verb} ${resource}${namespace:+ in ${namespace}}"
+  else
+    fail "RBAC does not allow ${verb} ${resource}${namespace:+ in ${namespace}}"
+  fi
+}
+
+printf 'M0 Substrate preflight (read-only)\n'
+printf 'Context: %s\n' "${context}"
+printf 'Sandbox node label: %s\n\n' "${sandbox_node_label}"
+
+if ! contexts="$(k config get-contexts -o name 2>/dev/null)"; then
+  fail "cannot read kubeconfig contexts"
+elif ! grep -Fxq -- "${context}" <<<"${contexts}"; then
+  fail "context ${context} does not exist"
+else
+  pass "context exists"
+fi
+
+if version_json="$(kc version -o json 2>/dev/null)"; then
+  server_version="$(jq -r '.serverVersion.gitVersion // "unknown"' <<<"${version_json}")"
+  server_major="$(jq -r '.serverVersion.major // ""' <<<"${version_json}" | tr -cd '0-9')"
+  server_minor="$(jq -r '.serverVersion.minor // ""' <<<"${version_json}" | tr -cd '0-9')"
+  if [[ "${server_major}" == "1" && -n "${server_minor}" && "${server_minor}" -ge "${SUBSTRATE_K8S_MIN_MINOR}" ]]; then
+    pass "Kubernetes ${server_version} meets the Substrate minimum 1.${SUBSTRATE_K8S_MIN_MINOR}"
+  else
+    fail "Kubernetes ${server_version} is below the Substrate minimum 1.${SUBSTRATE_K8S_MIN_MINOR}"
+  fi
+else
+  fail "cannot read the Kubernetes server version"
+fi
+
+nodes_json=""
+if nodes_json="$(kc get nodes -o json 2>/dev/null)"; then
+  node_count="$(jq '.items | length' <<<"${nodes_json}")"
+  if [[ "${node_count}" -gt 0 ]]; then
+    pass "${node_count} node(s) visible"
+  else
+    fail "no nodes are visible"
+  fi
+
+  non_linux="$(jq '[.items[] | select(.status.nodeInfo.operatingSystem != "linux")] | length' <<<"${nodes_json}")"
+  if [[ "${non_linux}" -eq 0 ]]; then
+    pass "all visible nodes run Linux"
+  else
+    fail "${non_linux} visible node(s) do not run Linux"
+  fi
+
+  platform="$(jq -r '
+    if any(.items[]; (.metadata.labels // {}) | keys | any(startswith("eks.amazonaws.com/"))) then "eks"
+    elif any(.items[]; (.metadata.labels // {}) | has("cloud.google.com/gke-nodepool")) then "gke"
+    elif any(.items[]; (.spec.providerID // "") | startswith("kind://")) then "kind"
+    else "unknown"
+    end
+  ' <<<"${nodes_json}")"
+  info "platform hint: ${platform}"
+  case "${platform}" in
+    gke)
+      pass "platform is GKE, the managed target"
+      ;;
+    eks)
+      warn "EKS needs an adapted install: pinned atelet manifests use GKE credential-provider host paths, and Auto Mode compatibility is not proven"
+      ;;
+    kind)
+      info "kind does not prove managed-cluster runtime, isolation or measurement results"
+      ;;
+    *)
+      warn "platform is unknown; verify the Substrate install profile manually"
+      ;;
+  esac
+
+  printf '\nNode summary:\n'
+  jq -r --arg key "${sandbox_label_key}" '
+    .items[] |
+    [
+      .metadata.name,
+      .status.nodeInfo.architecture,
+      .status.nodeInfo.osImage,
+      .status.nodeInfo.kernelVersion,
+      .status.nodeInfo.containerRuntimeVersion,
+      ((.metadata.labels // {})[$key] // "-"),
+      ((.spec.taints // []) | map(.key + "=" + (.value // "") + ":" + .effect) | join(",") | if . == "" then "-" else . end)
+    ] | @tsv
+  ' <<<"${nodes_json}" | while IFS=$'\t' read -r name arch os kernel runtime sandbox_label taints; do
+    printf '  - %s | %s | %s | kernel %s | %s | sandbox=%s | taints=%s\n' \
+      "${name}" "${arch}" "${os}" "${kernel}" "${runtime}" "${sandbox_label}" "${taints}"
+  done
+  printf '\n'
+
+  sandbox_nodes="$(jq -r --arg key "${sandbox_label_key}" --arg value "${sandbox_label_value}" '
+    [.items[] | select((.metadata.labels // {})[$key] == $value)] | length
+  ' <<<"${nodes_json}")"
+  if [[ "${sandbox_nodes}" -gt 0 ]]; then
+    pass "${sandbox_nodes} dedicated sandbox node(s) carry ${sandbox_node_label}"
+    tainted_sandbox_nodes="$(jq -r --arg key "${sandbox_label_key}" --arg value "${sandbox_label_value}" '
+      [.items[] | select((.metadata.labels // {})[$key] == $value) |
+        select(any((.spec.taints // [])[]; .key == "ate.dev/sandboxClass" and .value == "gvisor" and .effect == "NoSchedule"))
+      ] | length
+    ' <<<"${nodes_json}")"
+    if [[ "${tainted_sandbox_nodes}" -eq "${sandbox_nodes}" ]]; then
+      pass "all dedicated sandbox nodes carry ${SANDBOX_TAINT}"
+    else
+      fail "$((sandbox_nodes - tainted_sandbox_nodes)) dedicated sandbox node(s) lack ${SANDBOX_TAINT}"
+    fi
+  else
+    warn "no node carries ${sandbox_node_label}; M0 can inspect the cluster but cannot prove dedicated placement yet"
+  fi
+else
+  fail "cannot list nodes"
+fi
+
+if certificates_resources="$(kc api-resources --api-group=certificates.k8s.io -o name 2>/dev/null)"; then
+  if grep -Eq '^clustertrustbundles(\.|$)' <<<"${certificates_resources}"; then
+    pass "ClusterTrustBundle API is served"
+  else
+    fail "ClusterTrustBundle API is not served"
+  fi
+  if grep -Eq '^podcertificaterequests(\.|$)' <<<"${certificates_resources}"; then
+    pass "PodCertificateRequest API is served"
+  else
+    fail "PodCertificateRequest API is not served"
+  fi
+else
+  fail "cannot discover certificates.k8s.io APIs"
+fi
+
+if networking_resources="$(kc api-resources --api-group=networking.k8s.io -o name 2>/dev/null)" &&
+  grep -Eq '^networkpolicies(\.|$)' <<<"${networking_resources}"; then
+  pass "NetworkPolicy API is served; enforcement still needs a live test"
+else
+  fail "NetworkPolicy API is not served"
+fi
+
+if storage_classes="$(kc get storageclass -o json 2>/dev/null)"; then
+  storage_class_count="$(jq '.items | length' <<<"${storage_classes}")"
+  default_storage_class="$(jq -r '
+    [.items[] | select(
+      .metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true" or
+      .metadata.annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true"
+    ) | .metadata.name] | join(",")
+  ' <<<"${storage_classes}")"
+  if [[ "${storage_class_count}" -gt 0 ]]; then
+    pass "${storage_class_count} StorageClass(es) available${default_storage_class:+; default: ${default_storage_class}}"
+  else
+    fail "no StorageClass is available for bundled PostgreSQL or object storage"
+  fi
+else
+  fail "cannot list StorageClasses"
+fi
+
+printf '\nRBAC checks:\n'
+can_i create namespaces
+can_i create customresourcedefinitions.apiextensions.k8s.io
+can_i create clusterroles.rbac.authorization.k8s.io
+can_i create clusterrolebindings.rbac.authorization.k8s.io
+can_i create validatingadmissionpolicies.admissionregistration.k8s.io
+can_i create validatingadmissionpolicybindings.admissionregistration.k8s.io
+can_i create clustertrustbundles.certificates.k8s.io
+can_i create podcertificaterequests.certificates.k8s.io
+can_i create daemonsets.apps kube-system
+printf '\n'
+
+if [[ "${skip_dry_run}" == true ]]; then
+  warn "server-side dry-run skipped"
+else
+  if [[ -z "${dry_run_namespace}" ]]; then
+    if kc get namespace ate-system >/dev/null 2>&1; then
+      dry_run_namespace="ate-system"
+    else
+      dry_run_namespace="default"
+    fi
+  fi
+  info "server-side dry-run namespace: ${dry_run_namespace}"
+  if [[ "${dry_run_namespace}" != "ate-system" ]]; then
+    warn "dry-run uses ${dry_run_namespace}; admission in ate-system may differ"
+  fi
+
+  pod_manifest="$(jq -n \
+    --arg namespace "${dry_run_namespace}" \
+    --arg label_key "${sandbox_label_key}" \
+    --arg label_value "${sandbox_label_value}" '
+    {
+      apiVersion: "v1",
+      kind: "Pod",
+      metadata: {
+        name: "c8-sandbox-m0-preflight",
+        namespace: $namespace,
+        labels: {"app.kubernetes.io/name": "c8-sandbox-m0-preflight"}
+      },
+      spec: {
+        automountServiceAccountToken: false,
+        restartPolicy: "Never",
+        nodeSelector: {($label_key): $label_value},
+        tolerations: [{key: "ate.dev/sandboxClass", operator: "Equal", value: "gvisor", effect: "NoSchedule"}],
+        securityContext: {seccompProfile: {type: "Unconfined"}},
+        containers: [{
+          name: "worker-shape",
+          image: "registry.k8s.io/pause:3.10",
+          securityContext: {
+            runAsUser: 0,
+            runAsGroup: 0,
+            privileged: false,
+            allowPrivilegeEscalation: false,
+            appArmorProfile: {type: "Unconfined"},
+            capabilities: {
+              drop: ["ALL"],
+              add: ["CHOWN", "FOWNER", "NET_RAW", "SETFCAP", "SETUID", "SETGID", "DAC_OVERRIDE", "NET_ADMIN", "SYS_ADMIN"]
+            }
+          },
+          volumeMounts: [
+            {name: "ate-base", mountPath: "/var/lib/ate", mountPropagation: "HostToContainer"},
+            {name: "podidentity", mountPath: "/run/podidentity.podcert.ate.dev", readOnly: true}
+          ]
+        }],
+        volumes: [
+          {name: "ate-base", hostPath: {path: "/var/lib/ate", type: "DirectoryOrCreate"}},
+          {
+            name: "podidentity",
+            projected: {
+              sources: [
+                {podCertificate: {signerName: "podidentity.podcert.ate.dev/identity", keyType: "ECDSAP256", credentialBundlePath: "credential-bundle.pem"}},
+                {clusterTrustBundle: {signerName: "podidentity.podcert.ate.dev/identity", labelSelector: {matchLabels: {"podcert.ate.dev/canarying": "live"}}, path: "trust-bundle.pem"}}
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ')"
+
+  dry_run_output="$(mktemp)"
+  dry_run_error="$(mktemp)"
+  trap 'rm -f "${dry_run_output}" "${dry_run_error}"' EXIT
+  if kc create --dry-run=server -o json -f - <<<"${pod_manifest}" >"${dry_run_output}" 2>"${dry_run_error}"; then
+    pass "server admission accepts a Substrate worker-shaped Pod in ${dry_run_namespace}"
+    if jq -e '[.spec.volumes[]?.projected.sources[]? | select(has("podCertificate"))] | length > 0' "${dry_run_output}" >/dev/null; then
+      pass "dry-run preserves projected podCertificate volumes"
+    else
+      fail "dry-run drops projected podCertificate volumes"
+    fi
+    if jq -e '[.spec.volumes[]?.projected.sources[]? | select(has("clusterTrustBundle"))] | length > 0' "${dry_run_output}" >/dev/null; then
+      pass "dry-run preserves projected clusterTrustBundle volumes"
+    else
+      fail "dry-run drops projected clusterTrustBundle volumes"
+    fi
+  else
+    fail "server admission rejects a Substrate worker-shaped Pod in ${dry_run_namespace}: $(tr '\n' ' ' <"${dry_run_error}")"
+  fi
+fi
+
+printf '\nStill manual after this preflight:\n'
+printf '  - Confirm cgroup v2 and gVisor runtime behavior on a sandbox node.\n'
+printf '  - Prove write -> synchronous suspend -> resume -> read with a real actor.\n'
+printf '  - Prove actors cannot reach Kubernetes, metadata, Camunda or a private dummy service.\n'
+printf '  - Clean up the cluster and every external resource after the run.\n\n'
+
+printf 'Summary: %d pass, %d warning, %d failure\n' "${passes}" "${warnings}" "${failures}"
+if ((failures > 0)); then
+  exit 1
+fi

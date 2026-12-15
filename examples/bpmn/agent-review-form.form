@@ -1,0 +1,40 @@
+{
+  "executionPlatform": "Camunda Cloud",
+  "executionPlatformVersion": "8.10.0",
+  "exporter": { "name": "hand-written", "version": "1" },
+  "schemaVersion": 18,
+  "id": "agent-review-form",
+  "type": "default",
+  "components": [
+    {
+      "type": "text",
+      "id": "intro",
+      "text": "## Review the analysis\n\nThe agent analysed the bookings in its sandbox. Read its findings and the files it produced. Approve them, or ask for changes: the agent continues in the same sandbox, with its data and scripts still there."
+    },
+    {
+      "type": "text",
+      "id": "findings",
+      "text": "{{reviewText}}"
+    },
+    {
+      "type": "documentPreview",
+      "id": "documents",
+      "label": "Files from the sandbox",
+      "dataSource": "=reportDocuments",
+      "maxHeight": 500
+    },
+    {
+      "type": "textarea",
+      "id": "followUp",
+      "key": "followUpUserPrompt",
+      "label": "Follow-up request (leave empty to approve)",
+      "validate": { "required": false }
+    },
+    {
+      "type": "checkbox",
+      "id": "approve",
+      "key": "userSatisfied",
+      "label": "Approve the analysis"
+    }
+  ]
+}

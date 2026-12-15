@@ -1,0 +1,30 @@
+# Substrate install document (ate-setup --config) for a GKE cluster with the pod-certificate APIs and a sandbox node
+# pool. deploy/gke/install.sh fills the ${...} values from the snapshot storage it is given.
+# Every setting is a string: the credential provider is JSON, the lists are comma-separated.
+apiVersion: install.ate.dev/v1alpha1
+kind: SubstrateInstall
+namespace: ate-system
+context: ${KUBE_CONTEXT}
+# The published v1.0.1 release images; the manifests come from the checkout, which must be at that tag.
+images:
+  repo: ghcr.io/agent-substrate/substrate
+  tag: v1.0.1
+# gVisor only: the microVM class needs /dev/kvm (nested virtualization) and an asset bucket.
+sandboxClasses: gvisor
+# Workloads can wait minutes for the node autoscaler: PostgreSQL took almost 5 minutes to get a node on a managed
+# cluster, against the default of 60s.
+rolloutTimeout: 10m
+storage:
+  bucketName: ${SNAPSHOT_BUCKET}
+  snapshotLocation: gs://${SNAPSHOT_BUCKET}/
+  transferGSAName: ${TRANSFER_GSA_NAME}
+gcp:
+  projectID: ${PROJECT_ID}
+atenet:
+  egress:
+    credentialProvider: '{"name":"k8s.io"}'
+# Clients that may reach actors through atenet-router: kubectl ate proxy, the conformance Job and the sandbox
+# controller of c8-poc, and four slots for Camunda clusters: each slot namespace
+# c8-cluster-<n> runs one cluster's connectors runtime and sandbox controller. The router matches exactly and reads the
+# list at start, so the slots are allowed up front: attaching a cluster never restarts the shared router.
+ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/ate-system/sa/atenet-client,spiffe://cluster.local/ns/c8-connector/sa/connector,spiffe://cluster.local/ns/c8-connector/sa/sandbox-controller,spiffe://cluster.local/ns/c8-cluster-1/sa/connectors,spiffe://cluster.local/ns/c8-cluster-1/sa/sandbox-controller,spiffe://cluster.local/ns/c8-cluster-2/sa/connectors,spiffe://cluster.local/ns/c8-cluster-2/sa/sandbox-controller,spiffe://cluster.local/ns/c8-cluster-3/sa/connectors,spiffe://cluster.local/ns/c8-cluster-3/sa/sandbox-controller,spiffe://cluster.local/ns/c8-cluster-4/sa/connectors,spiffe://cluster.local/ns/c8-cluster-4/sa/sandbox-controller

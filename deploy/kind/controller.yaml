@@ -1,0 +1,86 @@
+# Sandbox controller (SPEC.md section 8) in the connector's namespace, which carries the ate-api access label.
+# hack/controller-smoke replaces the ${...} values; the defaults for a real install are
+# IDLE_TIMEOUT=30s, LIFETIME=168h (must match the connector's lifetime), TOMBSTONE_RETENTION=24h.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sandbox-controller
+  namespace: c8-connector
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-controller
+  namespace: c8-connector
+spec:
+  # One replica: two would race on the same actors. Leader election comes before a second replica.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sandbox-controller
+  template:
+    metadata:
+      labels:
+        app: sandbox-controller
+    spec:
+      serviceAccountName: sandbox-controller
+      automountServiceAccountToken: false
+      containers:
+      - name: controller
+        image: ${CONTROLLER_IMAGE}
+        args:
+        - --atespaces=c8-poc
+        - --interval=10s
+        - --idle-timeout=${IDLE_TIMEOUT}
+        - --lifetime=${LIFETIME}
+        - --tombstone-retention=${TOMBSTONE_RETENTION}
+        ports:
+        - name: metrics
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: metrics
+        resources:
+          requests:
+            cpu: 20m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: api
+          mountPath: /run/substrate/api
+          readOnly: true
+        - name: router
+          mountPath: /run/substrate/router
+          readOnly: true
+      volumes:
+      - name: api
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: api.ate-system.svc
+              expirationSeconds: 3600
+              path: token
+      - name: router
+        projected:
+          sources:
+          - podCertificate:
+              signerName: podidentity.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: service-ca.pem

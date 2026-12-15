@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Agent demo on kind (docs/demo/agent-sandbox-explainer.html): deploys examples/bpmn/agent-sandbox-demo.bpmn, starts
+# it with a task, waits, and prints each command the model ran in the sandbox with its exit code and the start of its
+# output, then the agent's answer and the sandbox's state.
+#
+# Usage: hack/agent-demo --kubeconfig PATH --context NAME [--prompt TEXT | --instance KEY]
+#
+# --instance shows a run that already finished instead of starting one.
+#
+# Needs Camunda from hack/m3a-kind and the Kubernetes Secret camunda/openrouter with key OPENROUTER_API_KEY (an
+# OpenRouter key; deploy/kind/camunda-values.yaml exposes it to the connectors runtime as SECRET_OPENROUTER_API_KEY).
+# The process calls eu.openrouter.ai with openai/gpt-oss-120b; change both in the BPMN for another workspace or model.
+
+set -Eeuo pipefail
+
+KUBECONFIG_FILE=""
+KUBE_CONTEXT=""
+instance=""
+prompt="Which of the first 1,000 Fibonacci numbers are prime? Give the count and the indices of the first ten, and verify primality with a deterministic test."
+while (($#)); do
+  case "$1" in
+    --kubeconfig) KUBECONFIG_FILE="$2"; shift 2 ;;
+    --context) KUBE_CONTEXT="$2"; shift 2 ;;
+    --prompt) prompt="$2"; shift 2 ;;
+    --instance) instance="$2"; shift 2 ;;
+    -h | --help) sed -n '2,13p' "$0"; exit 0 ;;
+    *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "${KUBECONFIG_FILE}" && -n "${KUBE_CONTEXT}" ]] || { printf 'error: --kubeconfig and --context are required\n' >&2; exit 2; }
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=hack/lib/kind.sh
+source "${root}/hack/lib/kind.sh"
+port=18089
+api="http://127.0.0.1:${port}"
+pf_pid=""
+cleanup() { if [[ -n "${pf_pid}" ]]; then kill "${pf_pid}" 2>/dev/null || true; fi; }
+trap cleanup EXIT
+
+kind_k -n camunda get secret openrouter >/dev/null 2>&1 ||
+  { printf 'error: no Secret camunda/openrouter with OPENROUTER_API_KEY\n' >&2; exit 1; }
+kind_k -n camunda port-forward svc/camunda-zeebe-gateway "${port}:8080" >/dev/null 2>&1 &
+pf_pid=$!
+for _ in $(seq 1 30); do curl -fsS "${api}/v2/topology" >/dev/null 2>&1 && break; sleep 1; done
+
+post() { curl -fsS -X POST "${api}$1" -H 'Content-Type: application/json' --data-binary @-; }
+if [[ -z "${instance}" ]]; then
+  curl -fsS -X POST "${api}/v2/deployments" -F "resources=@${root}/examples/bpmn/agent-sandbox-demo.bpmn" >/dev/null
+  instance="$(jq -n --arg p "${prompt}" --arg k "agent-demo-$(date +%s)" \
+    '{processDefinitionId: "agent-sandbox-demo", variables: {userPrompt: $p, requestKey: $k}}' |
+    post /v2/process-instances | jq -r .processInstanceKey)"
+  printf 'Task: %s\nProcess instance %s; watch it in Operate too.\n\n' "${prompt}" "${instance}"
+fi
+
+state=""
+for _ in $(seq 1 90); do
+  state="$(curl -sS "${api}/v2/process-instances/${instance}" | jq -r '.state // "PENDING"')"
+  incident="$(jq -n --arg pi "${instance}" '{filter: {processInstanceKey: $pi, state: "ACTIVE"}}' |
+    post /v2/incidents/search | jq -r '[.items[]? | "\(.elementId): \(.errorMessage)"] | join("; ")')"
+  [[ -n "${incident}" ]] && { printf 'Incident: %s\n' "${incident}"; exit 1; }
+  [[ "${state}" == COMPLETED || "${state}" == TERMINATED ]] && break
+  sleep 5
+done
+[[ "${state}" == COMPLETED ]] || { printf 'error: the instance is %s after 7.5 minutes\n' "${state}" >&2; exit 1; }
+
+# values NAME prints every value of a variable in the instance as {scope, value}, one per line, in scope order (scope
+# keys are strings of growing numbers). A tool task's variables exist in its own scope and may be copied to the agent's.
+values() {
+  jq -n --arg pi "${instance}" --arg n "$1" '{filter: {processInstanceKey: $pi, name: $n}, page: {limit: 100}}' |
+    post /v2/variables/search | jq -r '.items[].variableKey' |
+    while read -r key; do
+      curl -fsS "${api}/v2/variables/${key}" | jq -c '{scope: .scopeKey, value: (.value | if type == "string" then fromjson else . end)}'
+    done | jq -s -c 'sort_by(.scope | tonumber) | .[]'
+}
+printf '== Tool calls: the command the model sent, then what the sandbox answered\n'
+calls="$(values data | jq -c 'select(.value.toolCall.operation == "exec") | {scope, command: .value.toolCall.command}')"
+results="$(values toolCallResult | jq -c '{scope, result: .value.result}')"
+n=0
+while read -r call; do
+  [[ -n "${call}" ]] || continue
+  n=$((n + 1))
+  scope="$(jq -r .scope <<<"${call}")"
+  printf '\n[%d] $ ' "${n}"
+  jq -r .command <<<"${call}" | head -12 | cut -c1-140
+  [[ "$(jq -r '.command | split("\n") | length' <<<"${call}")" -gt 12 ]] && printf '    ... (%s lines)\n' "$(jq -r '.command | split("\n") | length' <<<"${call}")"
+  jq -r --arg s "${scope}" 'select(.scope == $s) | .result |
+    "  -> exit \(.exitCode // "none")\(if .timedOut then " (timed out)" else "" end): \(.output | gsub("\n"; " | ") | .[0:200])"' \
+    <<<"${results}" | head -1
+done <<<"${calls}"
+printf '\n== Answer\n'
+values agent | head -1 | jq -r .value.responseText
+printf '\n== Sandbox\n'
+handle="$(values sandboxHandle | tail -1 | jq -r .value)"
+printf '%s\n' "${handle}"
+kind_ate get actor "$(cut -d/ -f2 <<<"${handle}")" -a c8-poc 2>/dev/null || true

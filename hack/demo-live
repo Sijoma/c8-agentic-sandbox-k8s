@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Live demo of the bookings review (examples/bpmn/agent-review-demo.bpmn) on kind, for presenting: you start the
+# review, review in Tasklist yourself, and watch the sandbox be suspended and resumed.
+#
+# Usage: hack/demo-live --kubeconfig PATH --context NAME COMMAND
+#   up       check the setup, deploy the process and form, set the controller's idle suspend to 30 seconds, and keep
+#            Operate and Tasklist on http://localhost:8080 (demo/demo), with a port-forward that restarts itself
+#   start    upload examples/data/bookings-2026h1.csv and start a review; prints its Operate link
+#   sandbox  show the newest sandboxes and their state every 2 seconds (Ctrl-C ends)
+#   down     stop the port-forwards started by up
+#
+# Needs the setup of hack/agent-review-demo: Camunda from hack/m3a-kind, the Secret camunda/openrouter, the connectors
+# runtime on the template py312-data-v1. Shows no command output or file content.
+
+set -Eeuo pipefail
+
+KUBECONFIG_FILE=""
+KUBE_CONTEXT=""
+command=""
+while (($#)); do
+  case "$1" in
+    --kubeconfig) KUBECONFIG_FILE="$2"; shift 2 ;;
+    --context) KUBE_CONTEXT="$2"; shift 2 ;;
+    -h | --help) sed -n '2,14p' "$0"; exit 0 ;;
+    up | start | sandbox | down) command="$1"; shift ;;
+    *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "${KUBECONFIG_FILE}" && -n "${KUBE_CONTEXT}" && -n "${command}" ]] ||
+  { printf 'error: --kubeconfig, --context and a command (up, start, sandbox, down) are required\n' >&2; exit 2; }
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=hack/lib/kind.sh
+source "${root}/hack/lib/kind.sh"
+api="http://localhost:8080"
+ate_port=18447
+state="/tmp/c8-demo-live"
+mkdir -p "${state}"
+prompt="Review our bookings for January to June 2026. What did we spend, on what, and where? Find anything a controller should look at before closing the half year: errors, risks, unusual patterns. Give me a short report and a chart of spending by month."
+
+# A port-forward that comes back when it drops (pod restart, idle connection).
+keep_forwarding() {
+  local name="$1" namespace="$2" target="$3" ports="$4"
+  (
+    while true; do
+      kubectl --kubeconfig "${KUBECONFIG_FILE}" --context "${KUBE_CONTEXT}" -n "${namespace}" port-forward \
+        "${target}" "${ports}" >/dev/null 2>&1 || true
+      sleep 1
+    done
+  ) &
+  echo $! >"${state}/${name}.pid"
+}
+
+stop_forwarding() {
+  local pidfile
+  for pidfile in "${state}"/*.pid; do
+    [[ -f "${pidfile}" ]] || continue
+    pkill -P "$(cat "${pidfile}")" 2>/dev/null || true
+    kill "$(cat "${pidfile}")" 2>/dev/null || true
+    rm -f "${pidfile}"
+  done
+}
+
+ate() {
+  kubectl-ate --kubeconfig "${KUBECONFIG_FILE}" --context "${KUBE_CONTEXT}" --endpoint "localhost:${ate_port}" "$@" \
+    2>/dev/null
+}
+
+case "${command}" in
+  up)
+    printf '>> Checking the setup\n'
+    kind_k -n camunda rollout status statefulset/camunda-zeebe --timeout=120s >/dev/null
+    kind_k -n camunda rollout status deployment/camunda-connectors --timeout=120s >/dev/null
+    kind_k -n camunda get secret openrouter >/dev/null
+    [[ "$(kind_k -n camunda get deploy camunda-connectors -o json |
+      jq -r '.spec.template.spec.containers[0].env[] | select(.name == "CAMUNDA_CONNECTOR_SUBSTRATE_TEMPLATE") | .value')" == py312-data-v1 ]] ||
+      { printf 'error: the connectors runtime must use the template py312-data-v1\n' >&2; exit 1; }
+    printf '   Camunda, connectors runtime, model key: ok\n'
+
+    printf '>> Controller: idle suspend after 30 seconds\n'
+    args="$(kind_k -n c8-connector get deploy sandbox-controller -o json | jq -c '.spec.template.spec.containers[0].args')"
+    if ! jq -e 'index("--idle-timeout=30s")' <<<"${args}" >/dev/null; then
+      new="$(jq -c 'map(if startswith("--idle-timeout=") then "--idle-timeout=30s" else . end)' <<<"${args}")"
+      kind_k -n c8-connector patch deploy sandbox-controller --type json \
+        -p "[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/args\",\"value\":${new}}]" >/dev/null
+      kind_k -n c8-connector rollout status deploy/sandbox-controller --timeout=120s >/dev/null
+    fi
+    printf '   ok\n'
+
+    printf '>> Port-forwards: Operate and Tasklist on %s, the Substrate API for the sandbox view\n' "${api}"
+    stop_forwarding
+    pkill -f "port-forward svc/camunda-zeebe-gateway 8080:8080" 2>/dev/null || true
+    keep_forwarding camunda camunda svc/camunda-zeebe-gateway 8080:8080
+    keep_forwarding ate ate-system svc/api "${ate_port}:443"
+    for _ in $(seq 1 30); do curl -fsS -m 2 "${api}/v2/topology" >/dev/null 2>&1 && break; sleep 1; done
+    curl -fsS -m 5 "${api}/v2/topology" >/dev/null || { printf 'error: %s does not answer\n' "${api}" >&2; exit 1; }
+
+    printf '>> Deploying the process and its form\n'
+    curl -fsS -X POST "${api}/v2/deployments" \
+      -F "resources=@${root}/examples/bpmn/agent-review-demo.bpmn" \
+      -F "resources=@${root}/examples/bpmn/agent-review-form.form" >/dev/null
+    printf '   ok\n\nReady. Operate %s/operate, Tasklist %s/tasklist (demo/demo).\n' "${api}" "${api}"
+    printf 'Start a review with: hack/demo-live --kubeconfig %s --context %s start\n' "${KUBECONFIG_FILE}" "${KUBE_CONTEXT}"
+    ;;
+
+  start)
+    document="$(curl -fsS -X POST "${api}/v2/documents" \
+      -F "file=@${root}/examples/data/bookings-2026h1.csv;type=text/csv")"
+    instance="$(jq -n --argjson d "${document}" --arg p "${prompt}" --arg k "live-$(date +%s)" \
+      '{processDefinitionId: "agent-review-demo", variables: {dataset: $d, userPrompt: $p, requestKey: $k}}' |
+      curl -fsS -X POST "${api}/v2/process-instances" -H 'Content-Type: application/json' -d @- |
+      jq -r .processInstanceKey)"
+    printf 'Review started: %s/operate/processes/%s\n' "${api}" "${instance}"
+    printf 'The agent needs about a minute; then the task "Review the analysis" is in Tasklist.\n'
+    ;;
+
+  sandbox)
+    [[ -f "${state}/ate.pid" ]] || { printf 'error: run up first\n' >&2; exit 1; }
+    while true; do
+      out="$(ate get actor -a c8-poc -o json | jq -r '
+        .actors | sort_by(.metadata.createTime) | reverse | .[:4][]
+        | ((.metadata.createTime | sub("\\.[0-9]+"; "") | fromdateiso8601 | localtime | strftime("%H:%M:%S"))) as $t
+        | (if (.workerSelector.matchLabels["camunda.io/tombstone"] // "") == "true" then "ENDED"
+           else (.status.state | sub("ACTOR_STATE_"; "")) end) as $s
+        | "\($t)  \(.metadata.name[0:22])  \($s)"')"
+      clear
+      printf 'Sandboxes (newest first)   %s\n\n%-9s %-23s %s\n%s\n' "$(date +%H:%M:%S)" CREATED NAME STATE "${out}"
+      sleep 2
+    done
+    ;;
+
+  down)
+    stop_forwarding
+    printf 'Port-forwards stopped.\n'
+    ;;
+esac

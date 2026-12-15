@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# M3a on kind: the Substrate sandbox connector inside a Camunda connectors runtime, driven by a modeled process.
+#
+# Usage: hack/m3a-kind --kubeconfig PATH --context NAME [--skip-install] [--wait PT3M]
+#
+# Install (unless --skip-install): builds the connector runtime image, frees kind capacity by deleting the upstream
+# counter demo's WorkerPool, grants the connectors ServiceAccount (namespace camunda) access to Substrate, and installs
+# Camunda 8.10 with deploy/kind/camunda-values.yaml. Then runs examples/bpmn/m3a-substrate-sandbox.bpmn once and checks
+# every result. The wait must exceed the controller's idle timeout plus a pass (2 min + 10 s by default).
+
+set -Eeuo pipefail
+
+KUBECONFIG_FILE=""
+KUBE_CONTEXT=""
+install=true
+wait_duration="PT3M"
+while (($#)); do
+  case "$1" in
+    --kubeconfig) KUBECONFIG_FILE="$2"; shift 2 ;;
+    --context) KUBE_CONTEXT="$2"; shift 2 ;;
+    --skip-install) install=false; shift ;;
+    --wait) wait_duration="$2"; shift 2 ;;
+    -h | --help) sed -n '2,10p' "$0"; exit 0 ;;
+    *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "${KUBECONFIG_FILE}" && -n "${KUBE_CONTEXT}" ]] || { printf 'error: --kubeconfig and --context are required\n' >&2; exit 2; }
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=hack/lib/kind.sh
+source "${root}/hack/lib/kind.sh"
+export HELM_CACHE_HOME="${HELM_CACHE_HOME:-/tmp/c8-helm/cache}" HELM_CONFIG_HOME="${HELM_CONFIG_HOME:-/tmp/c8-helm/config}" \
+  HELM_DATA_HOME="${HELM_DATA_HOME:-/tmp/c8-helm/data}"
+chart_version="15.4.7"
+port=18088
+api="http://127.0.0.1:${port}"
+failures=0
+pf_pid=""
+
+cleanup() { [[ -n "${pf_pid}" ]] && kill "${pf_pid}" 2>/dev/null; }
+trap cleanup EXIT
+
+check() {
+  local what="$1" got="$2" want="$3"
+  if [[ "${got}" == "${want}" ]]; then
+    printf 'PASS  %s\n' "${what}"
+  else
+    printf 'FAIL  %s: got %q, want %q\n' "${what}" "${got}" "${want}"
+    failures=$((failures + 1))
+  fi
+}
+
+if [[ "${install}" == true ]]; then
+  printf '>> Building the connectors runtime image\n'
+  (cd "${root}/connector" && mvn -B -q package -DskipTests)
+  image="$(push_image images/connectors-bundle/Dockerfile c8-connectors-substrate)"
+  printf '   %s\n' "${image}"
+
+  printf '>> Freeing capacity: deleting the counter demo WorkerPool\n'
+  kind_k -n ate-demo-counter delete workerpool counter --ignore-not-found >/dev/null
+
+  printf '>> Granting the connectors runtime access to Substrate\n'
+  kind_k get namespace camunda >/dev/null 2>&1 || kind_k create namespace camunda >/dev/null
+  kind_k label namespace camunda ate.dev/api-access=true --overwrite >/dev/null
+  ensure_editor c8-poc "user:system:serviceaccount:camunda:connectors"
+  ensure_router_allows "spiffe://cluster.local/ns/camunda/sa/connectors"
+
+  printf '>> Installing Camunda %s (chart %s)\n' "8.10" "${chart_version}"
+  helm repo add camunda https://helm.camunda.io >/dev/null 2>&1 || true
+  helm repo update camunda >/dev/null
+  values="$(mktemp)"
+  # The chart joins repository and tag with ":"; a digest goes in connectors.image.digest instead.
+  # shellcheck disable=SC2016 # envsubst takes the variable names literally
+  CONNECTORS_IMAGE_REPOSITORY="${image%@*}" CONNECTORS_IMAGE_TAG="" \
+    envsubst '${CONNECTORS_IMAGE_REPOSITORY} ${CONNECTORS_IMAGE_TAG}' <"${root}/deploy/kind/camunda-values.yaml" >"${values}"
+  helm upgrade --install camunda camunda/camunda-platform --version "${chart_version}" \
+    --kubeconfig "${KUBECONFIG_FILE}" --kube-context "${KUBE_CONTEXT}" -n camunda \
+    -f "${values}" --set connectors.image.digest="${image#*@}" \
+    --wait --timeout 15m >/dev/null
+  rm -f "${values}"
+  printf '   installed\n'
+fi
+
+printf '>> Running the M3a process\n'
+kind_k -n camunda rollout status statefulset/camunda-zeebe --timeout=600s >/dev/null
+kind_k -n camunda rollout status deployment/camunda-connectors --timeout=600s >/dev/null
+start_port_forward() {
+  [[ -n "${pf_pid}" ]] && kill "${pf_pid}" 2>/dev/null
+  kind_k -n camunda port-forward svc/camunda-zeebe-gateway "${port}:8080" >/dev/null 2>&1 &
+  pf_pid=$!
+}
+start_port_forward
+ready=false
+for attempt in $(seq 1 60); do
+  if curl -fsS "${api}/v2/topology" 2>/dev/null | jq -e '[.brokers[]?.partitions[]? | select(.health == "healthy")] | length > 0' >/dev/null; then
+    ready=true
+    break
+  fi
+  # A port-forward to a pod that restarted stays dead; start a new one now and then.
+  ((attempt % 10 == 0)) && start_port_forward
+  sleep 2
+done
+[[ "${ready}" == true ]] || { printf 'error: the orchestration cluster did not become healthy\n' >&2; exit 1; }
+
+curl -fsS -X POST "${api}/v2/deployments" -F "resources=@${root}/examples/bpmn/m3a-substrate-sandbox.bpmn" >/dev/null
+script="$(mktemp -d)/analyze.py"
+printf 'print("report: %%d" %% (6 * 7))\n' >"${script}"
+document="$(curl -fsS -X POST "${api}/v2/documents" -F "file=@${script};type=text/x-python")"
+request_key="m3a-$(date +%s)"
+instance="$(jq -n --arg key "${request_key}" --argjson doc "${document}" --arg wait "${wait_duration}" \
+  '{processDefinitionId: "substrate-sandbox-m3a", variables: {requestKey: $key, script: $doc, waitDuration: $wait}}' |
+  curl -fsS -X POST "${api}/v2/process-instances" -H 'Content-Type: application/json' --data-binary @- |
+  jq -r .processInstanceKey)"
+printf '   process instance %s, request key %s, wait %s\n' "${instance}" "${request_key}" "${wait_duration}"
+
+variable() {
+  # The search truncates long values; read each variable in full by its key.
+  local key
+  key="$(jq -n --arg pi "${instance}" --arg name "$1" '{filter: {processInstanceKey: $pi, name: $name}}' |
+    curl -fsS -X POST "${api}/v2/variables/search" -H 'Content-Type: application/json' --data-binary @- |
+    jq -r '.items[0].variableKey // empty')"
+  [[ -n "${key}" ]] && curl -fsS "${api}/v2/variables/${key}" | jq -r '.value'
+}
+
+actor_state() {
+  kind_ate get actor "$1" -a c8-poc -o json 2>/dev/null | jq -r '.status.state // "GONE"' 2>/dev/null || printf 'GONE\n'
+}
+
+suspended_seen=false
+deadline=$(($(date +%s) + 900))
+state=""
+while (($(date +%s) < deadline)); do
+  # Secondary storage is eventually consistent: a new instance is not readable for a moment.
+  state="$(curl -sS "${api}/v2/process-instances/${instance}" | jq -r '.state // "PENDING"')"
+  incidents="$(jq -n --arg pi "${instance}" '{filter: {processInstanceKey: $pi, state: "ACTIVE"}}' |
+    curl -sS -X POST "${api}/v2/incidents/search" -H 'Content-Type: application/json' --data-binary @- |
+    jq -r '[.items[]? | "\(.elementId): \(.errorMessage)"] | join("; ")')"
+  if [[ -n "${incidents}" ]]; then
+    printf 'FAIL  incident: %s\n' "${incidents}"
+    failures=$((failures + 1))
+    break
+  fi
+  [[ "${state}" != ACTIVE && "${state}" != PENDING ]] && break
+  # During the wait the controller should suspend the idle sandbox.
+  if [[ "${suspended_seen}" == false ]] && run="$(variable run)" && [[ -n "${run}" ]]; then
+    actor="$(jq -r '.handle' <<<"${run}" | cut -d/ -f2)"
+    [[ -z "$(variable afterWait)" && "$(actor_state "${actor}")" == ACTOR_STATE_SUSPENDED ]] && suspended_seen=true
+  fi
+  sleep 5
+done
+check "process instance completed" "${state}" COMPLETED
+
+run="$(variable run)"
+again="$(variable again)"
+after_wait="$(variable afterWait)"
+terminated="$(variable terminated)"
+after_terminate="$(variable afterTerminate)"
+
+check "run: status" "$(jq -r .status <<<"${run}")" ok
+check "run: exit code" "$(jq -r .result.exitCode <<<"${run}")" 0
+check "run: handle format" "$(jq -r '.handle | test("^c8-poc/sbx-[0-9a-f]{32}/.+$")' <<<"${run}")" true
+report_doc="$(jq -c '.result.outputs[0].document' <<<"${run}")"
+document_id="$(jq -r '.documentId' <<<"${report_doc}")"
+store_id="$(jq -r '.storeId // empty' <<<"${report_doc}")"
+content_hash="$(jq -r '.contentHash // empty' <<<"${report_doc}")"
+content="$(curl -fsS -G "${api}/v2/documents/${document_id}" ${store_id:+--data-urlencode "storeId=${store_id}"} \
+  ${content_hash:+--data-urlencode "contentHash=${content_hash}"} || true)"
+check "run: output document content in Camunda" "${content}" "report: 42"
+check "run: output document file name" "$(jq -r '.metadata.fileName' <<<"${report_doc}")" report.txt
+
+check "again: same handle" "$(jq -r .handle <<<"${again}")" "$(jq -r .handle <<<"${run}")"
+check "again: output" "$(jq -r .result.output <<<"${again}")" "2"
+check "again: missing output is FILE_NOT_FOUND" "$(jq -r '.result.outputs[1].error.code' <<<"${again}")" FILE_NOT_FOUND
+check "controller suspended the sandbox during the wait" "${suspended_seen}" true
+check "afterWait: files survived the suspend" "$(jq -r .result.output <<<"${after_wait}")" "report: 42
+second-run"
+check "terminate: ok with the handle" "$(jq -c '{status, handle}' <<<"${terminated}")" \
+  "$(jq -c '{status: "ok", handle}' <<<"${run}")"
+check "afterTerminate: SANDBOX_GONE" "$(jq -r .error.code <<<"${after_terminate}")" SANDBOX_GONE
+
+printf '\nSummary: %d failure(s)\n' "${failures}"
+((failures == 0))

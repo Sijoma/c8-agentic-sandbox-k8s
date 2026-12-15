@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Density toward M4 (SPEC.md section 10): how many sandboxes of a template run at once on the sandbox WorkerPool, how
+# they spread over the workers, and what happens to the ones that do not fit. Creates N actors, resumes all of them at
+# once, waits, then reports running actors per worker, the workers' allocation, and the resumes that failed. Deletes
+# every actor it created.
+#
+# Usage: hack/m4-density --kubeconfig PATH --context NAME --template NAME [--count N] [--wait SECONDS]
+#
+# Scale the sandbox controller to 0 first: it suspends sandboxes that were resumed without a request at its next pass.
+# Needs bash 5, kubectl, kubectl-ate and jq.
+
+set -Eeuo pipefail
+
+KUBECONFIG_FILE=""
+KUBE_CONTEXT=""
+template=""
+count=10
+settle=45
+while (($#)); do
+  case "$1" in
+    --kubeconfig) KUBECONFIG_FILE="$2"; shift 2 ;;
+    --context) KUBE_CONTEXT="$2"; shift 2 ;;
+    --template) template="$2"; shift 2 ;;
+    --count) count="$2"; shift 2 ;;
+    --wait) settle="$2"; shift 2 ;;
+    -h | --help) sed -n '2,10p' "$0"; exit 0 ;;
+    *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "${KUBECONFIG_FILE}" && -n "${KUBE_CONTEXT}" && -n "${template}" ]] ||
+  { printf 'error: --kubeconfig, --context and --template are required\n' >&2; exit 2; }
+
+port=18446
+kubectl --kubeconfig "${KUBECONFIG_FILE}" --context "${KUBE_CONTEXT}" -n ate-system port-forward svc/api "${port}:443" \
+  >/dev/null 2>&1 &
+pf_pid=$!
+prefix="dens-$(date +%s)"
+work="$(mktemp -d)"
+cleanup() {
+  local i
+  for i in $(seq 1 "${count}"); do ate delete actor "${prefix}-${i}" -a c8-poc >/dev/null 2>&1 || true; done
+  kill "${pf_pid}" 2>/dev/null || true
+  rm -rf "${work}"
+}
+trap cleanup EXIT
+ate() {
+  kubectl-ate --kubeconfig "${KUBECONFIG_FILE}" --context "${KUBE_CONTEXT}" --endpoint "localhost:${port}" "$@" \
+    2> >(grep -v 'no --token-file' >&2)
+}
+for _ in $(seq 1 30); do ate get actor -a c8-poc >/dev/null 2>&1 && break; sleep 1; done
+
+limits="$(ate get actor-template "${template}" -a c8-poc -o json | jq -r '.resources.limits | "\(.cpuMillicores)m CPU, \((.memoryBytes|tonumber)/1048576|floor) MiB"')"
+printf 'Template %s (%s per sandbox), %d sandboxes resumed at once\n' "${template}" "${limits}" "${count}"
+for i in $(seq 1 "${count}"); do ate create actor "${prefix}-${i}" -a c8-poc --template "${template}" >/dev/null; done
+start="$(date +%s)"
+# A resume that finds no room blocks until room frees up, so the resumes run in the background and are stopped after
+# the wait: what is running then is what fits.
+resumes=()
+for i in $(seq 1 "${count}"); do
+  ate resume actor "${prefix}-${i}" -a c8-poc >/dev/null 2>&1 &
+  resumes+=($!)
+done
+sleep "${settle}"
+for p in "${resumes[@]}"; do kill "${p}" 2>/dev/null || true; done
+
+ate get actor -a c8-poc -o json | jq -c --arg p "${prefix}-" '[.actors[] | select(.metadata.name | startswith($p))
+  | {name: .metadata.name, state: .status.state, node: (.status.assignedNode // "")}]' >"${work}/actors.json"
+running="$(jq '[.[] | select(.state == "ACTOR_STATE_RUNNING")] | length' "${work}/actors.json")"
+printf '\nAfter %ss: %s of %s running\n' "$(($(date +%s) - start))" "${running}" "${count}"
+jq -r 'group_by(.state)[] | "  \(.[0].state): \(length)"' "${work}/actors.json"
+printf 'Running per node:\n'
+jq -r '[.[] | select(.state == "ACTOR_STATE_RUNNING")] | group_by(.node)[] | "  \(.[0].node): \(length)"' "${work}/actors.json"
+printf '\nWorkers:\n'
+ate get worker 2>/dev/null | awk 'NR == 1 || /sandbox/ {print "  " $0}' | cut -c1-140
+waiting="$(jq '[.[] | select(.state != "ACTOR_STATE_RUNNING")] | length' "${work}/actors.json")"
+printf '\n%s sandbox(es) did not fit: their resume was still waiting for room when the wait ended\n' "${waiting}"

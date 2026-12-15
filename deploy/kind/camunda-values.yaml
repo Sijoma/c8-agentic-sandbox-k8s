@@ -1,0 +1,120 @@
+# Minimal Camunda 8.10 for local development on kind, next to Substrate: one broker, H2 in memory as secondary
+# storage, basic authentication, no Identity, Keycloak, Elasticsearch, Optimize or Web Modeler. Not for anything that
+# must keep data: H2 in memory loses the secondary storage when the pod restarts.
+#
+# Install with hack/m3a-kind (chart camunda/camunda-platform 15.4.7). ${CONNECTORS_IMAGE_*} are replaced there.
+global:
+  identity:
+    auth:
+      enabled: false
+  security:
+    authentication:
+      method: basic
+
+identity:
+  enabled: false
+optimize:
+  enabled: false
+camundaHub:
+  enabled: false
+webModeler:
+  enabled: false
+
+orchestration:
+  clusterSize: "1"
+  partitionCount: "1"
+  replicationFactor: "1"
+  security:
+    authentication:
+      # Lets the connectors runtime and the test client call the API without credentials. Local kind only.
+      unprotectedApi: true
+    authorizations:
+      # The anonymous identity of the unprotected API may not create documents otherwise. Local kind only.
+      enabled: false
+  data:
+    secondaryStorage:
+      type: rdbms
+      rdbms:
+        url: "jdbc:h2:mem:camunda;DB_CLOSE_DELAY=-1;MODE=PostgreSQL"
+        username: sa
+  exporters:
+    camunda:
+      enabled: false
+    rdbms:
+      enabled: true
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 2Gi
+  pvcSize: 4Gi
+
+connectors:
+  enabled: true
+  image:
+    repository: ${CONNECTORS_IMAGE_REPOSITORY}
+    tag: ${CONNECTORS_IMAGE_TAG}
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+  serviceAccount:
+    enabled: true
+    name: connectors
+  env:
+  - name: CAMUNDA_CONNECTOR_SUBSTRATE_ATESPACE
+    value: c8-poc
+  - name: CAMUNDA_CONNECTOR_SUBSTRATE_TEMPLATE
+    value: py312-v1
+  # Limits per Camunda cluster (docs/adr/0007-limits-per-cluster-one-sandbox-size.md); over one, the call waits.
+  - name: CAMUNDA_CONNECTOR_SUBSTRATE_MAX_SANDBOXES
+    value: "100"
+  - name: CAMUNDA_CONNECTOR_SUBSTRATE_MAX_RUNNING
+    value: "10"
+  # The model key of the agent demo (examples/bpmn/agent-sandbox-demo.bpmn), as the connector secret
+  # {{secrets.OPENROUTER_API_KEY}}; the runtime takes connector secrets only from variables prefixed SECRET_.
+  # Optional: the Secret exists only when the demo runs; it never reaches a sandbox.
+  - name: SECRET_OPENROUTER_API_KEY
+    valueFrom:
+      secretKeyRef:
+        name: openrouter
+        key: OPENROUTER_API_KEY
+        optional: true
+  # Network postures sandbox elements can name (data.posture); none (no network) is built in. "openrouter" lets code
+  # in the sandbox call OpenRouter's EU API with a key the egress gateway puts in (examples/secrets/,
+  # docs/site/credentials.html). It needs the template py312-data-v2 and the Secret c8-sandbox-credentials/openrouter;
+  # without the Secret the gateway refuses the requests.
+  - name: CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES
+    value: '{"openrouter": {"template": "py312-data-v2", "rules": [{"hosts": ["eu.openrouter.ai"], "header": "Authorization", "prefix": "Bearer ", "credential": "ate-secret://k8s.io/default/c8-sandbox-credentials/openrouter/api-key"}]}}'
+  # Same credentials as the conformance Job: a ServiceAccount token for ate-api, a pod certificate for the router.
+  extraVolumes:
+  - name: substrate-api
+    projected:
+      sources:
+      - serviceAccountToken:
+          audience: api.ate-system.svc
+          expirationSeconds: 3600
+          path: token
+  - name: substrate-router
+    projected:
+      sources:
+      - podCertificate:
+          signerName: podidentity.podcert.ate.dev/identity
+          keyType: ECDSAP256
+          credentialBundlePath: credential-bundle.pem
+      - clusterTrustBundle:
+          signerName: servicedns.podcert.ate.dev/identity
+          labelSelector:
+            matchLabels:
+              podcert.ate.dev/canarying: live
+          path: service-ca.pem
+  extraVolumeMounts:
+  - name: substrate-api
+    mountPath: /run/substrate/api
+    readOnly: true
+  - name: substrate-router
+    mountPath: /run/substrate/router
+    readOnly: true

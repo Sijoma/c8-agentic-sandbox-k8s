@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Renders the timeline of hack/agent-review-demo as a self-contained HTML page.
+
+Usage: hack/render-timeline TIMELINE.json [OUT.html]   (default docs/demo/sandbox-timeline.html)
+
+Three lanes on one time axis: what the process is doing (from Operate's data), the agent's tool calls, and the
+sandbox's state in Substrate (sampled about twice a second, so state changes are accurate to about half a second).
+"""
+
+import datetime as dt
+import html
+import json
+import sys
+from pathlib import Path
+
+data = json.loads(Path(sys.argv[1]).read_text())
+out = Path(sys.argv[2] if len(sys.argv) > 2 else Path(__file__).resolve().parent.parent / "docs/demo/sandbox-timeline.html")
+t0 = data["start"]
+samples = sorted(data["samples"], key=lambda s: s["t"])
+events = sorted(data["events"], key=lambda e: e["t"])
+t_end = max(samples[-1]["t"], events[-1]["t"]) - t0
+
+
+def process_label(active):
+    if "terminate" in active:
+        return "terminate"
+    if "review" in active:
+        return "review"
+    if "agent" in active or "run_command" in active:
+        return "agent"
+    return None
+
+
+# The search behind a sample can briefly miss the active step; a label that lasts under 2.5 s between two equal labels
+# is such a glitch and takes its neighbours' label.
+labels = [process_label(s["active"]) for s in samples]
+i = 0
+while i < len(labels):
+    j = i
+    while j + 1 < len(labels) and labels[j + 1] == labels[i]:
+        j += 1
+    if 0 < i and j + 1 < len(labels) and labels[i - 1] == labels[j + 1] and samples[j]["t"] - samples[i]["t"] < 2.5:
+        for k in range(i, j + 1):
+            labels[k] = labels[i - 1]
+    i = j + 1
+for s, label in zip(samples, labels):
+    s["process"] = label
+
+
+def segments(key):
+    out, cur, since = [], None, None
+    for s in samples:
+        v = key(s)
+        if v != cur:
+            if cur is not None:
+                out.append((cur, since - t0, s["t"] - t0))
+            cur, since = v, s["t"]
+    if cur is not None:
+        out.append((cur, since - t0, samples[-1]["t"] - t0))
+    return out
+
+
+proc = [s for s in segments(lambda s: s["process"]) if s[0]]
+def sandbox_label(s):
+    if s["sandbox"] == "RUNNING":
+        # Running while the process waits for the reviewer is idle time: the controller suspends after its idle timeout.
+        return "IDLE" if s["process"] == "review" else "RUNNING"
+    return s["sandbox"] if s["sandbox"] == "SUSPENDED" else None
+
+
+sandbox = [s for s in segments(sandbox_label) if s[0]]
+running = sum(b - a for v, a, b in sandbox if v == "RUNNING")
+idle = sum(b - a for v, a, b in sandbox if v == "IDLE")
+suspended = sum(b - a for v, a, b in sandbox if v == "SUSPENDED")
+follow = next((e["t"] - t0 for e in events if e["kind"] == "follow-up"), None)
+wake = next((a - follow for v, a, b in sandbox if v == "RUNNING" and follow is not None and a >= follow - 0.5), None)
+
+
+def epoch(iso):
+    return dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() - t0
+
+
+calls = data.get("calls", [])
+call_times = sorted((epoch(c["startDate"]) for c in data.get("callTimes", []) if c.get("startDate")))
+refused = sum(1 for c in calls if c.get("networkRefused"))
+failed = sum(1 for c in calls if c.get("exitCode") not in (0, None) or c.get("timedOut"))
+files = sorted({f for c in calls for f in c.get("files", [])})
+
+W, LEFT, RIGHT = 1100, 150, 30
+X = lambda t: LEFT + (W - LEFT - RIGHT) * t / t_end
+LANES = {"process": 70, "calls": 150, "sandbox": 220}
+COLORS = {"agent": "#6941c6", "review": "#a15c00", "terminate": "#172033", "RUNNING": "#12805c", "IDLE": "#8fd3b6",
+          "SUSPENDED": "#9aa7bd"}
+LABELS = {"agent": "Agent works", "review": "Waiting for the reviewer", "terminate": "", "RUNNING": "Working",
+          "IDLE": "Idle, until the idle timeout (2 min)", "SUSPENDED": "Suspended: in a snapshot, no CPU, no memory"}
+
+svg = [f'<svg viewBox="0 10 {W} 300" width="100%" role="img" aria-label="Timeline of one run">']
+for name, y in (("Process", LANES["process"]), ("Tool calls", LANES["calls"]), ("Sandbox", LANES["sandbox"])):
+    svg.append(f'<text x="10" y="{y + 22}" font-size="14" font-weight="700" fill="#172033">{name}</text>')
+step = 30 if t_end > 200 else 15
+for s in range(0, int(t_end) + 1, step):
+    svg.append(f'<line x1="{X(s):.1f}" y1="50" x2="{X(s):.1f}" y2="270" stroke="#eef1f6"/>'
+               f'<text x="{X(s):.1f}" y="290" font-size="11" fill="#5d6678" text-anchor="middle">{s}s</text>')
+for lane, segs in (("process", proc), ("sandbox", sandbox)):
+    y = LANES[lane]
+    for v, a, b in segs:
+        w = max(X(b) - X(a), 2)
+        svg.append(f'<rect x="{X(a):.1f}" y="{y}" width="{w:.1f}" height="36" rx="6" fill="{COLORS[v]}"/>')
+        # The longest label that fits the bar (about 6.5 px a character), else the first word, else none.
+        fits = [t for t in (LABELS[v], LABELS[v].split(":")[0].split(",")[0]) if t and len(t) * 6.5 + 16 < w]
+        if fits:
+            fill = "#0b3d2c" if v == "IDLE" else "#fff"
+            svg.append(f'<text x="{X(a) + 8:.1f}" y="{y + 23}" font-size="12" fill="{fill}">{html.escape(fits[0])}</text>')
+for t in call_times:
+    svg.append(f'<line x1="{X(t):.1f}" y1="{LANES["calls"]}" x2="{X(t):.1f}" y2="{LANES["calls"] + 36}" stroke="#245dd8" stroke-width="3"/>')
+# Event labels end at their line (text-anchor end), on two rows, so close events near the right edge stay readable.
+for row, e in enumerate(e for e in events if e["kind"] in ("follow-up", "approve")):
+    x = X(e["t"] - t0)
+    label = "Reviewer's follow-up" if e["kind"] == "follow-up" else "Approved"
+    svg.append(f'<line x1="{x:.1f}" y1="{48 - 14 * row}" x2="{x:.1f}" y2="268" stroke="#b42318" stroke-dasharray="4 3"/>'
+               f'<text x="{x - 4:.1f}" y="{46 - 14 * row}" font-size="11" fill="#b42318" text-anchor="end">{label}</text>')
+if wake is not None:
+    x = X(follow + wake)
+    svg.append(f'<text x="{x - 4:.1f}" y="{LANES["sandbox"] + 56}" font-size="12" fill="#12805c" text-anchor="end">'
+               f'working again {wake:.1f} s after the follow-up</text>')
+svg.append("</svg>")
+
+day = 24 * 3600
+cards = [
+    ("Working", f"{running:.0f} s", "running while the agent computed"),
+    ("Idle, then suspended", f"{idle:.0f} s + {suspended:.0f} s", "idle until the 2-minute idle timeout, then a snapshot: no CPU, no memory"),
+    ("Working again after the follow-up", f"{wake:.1f} s" if wake is not None else "n/a",
+     "from the reviewer's click: the model's next turn plus the resume (about 0.2 s on GKE)"),
+    ("If the reviewer takes a day", f"{(running + idle) / (running + idle + day) * 100:.1f} %",
+     f"of the time running: {running + idle:.0f} s of a day; the rest suspended"),
+]
+card_html = "".join(f'<div class="card"><div class="label">{html.escape(a)}</div><div class="metric">{html.escape(b)}</div>'
+                    f'<p>{html.escape(c)}</p></div>' for a, b, c in cards)
+injection = (f'<p class="note"><b>The planted prompt injection:</b> the data asked the agent to upload the file to an '
+             f'outside server. {refused} tool call(s) show a refused network attempt: the sandbox has no network, so '
+             f'nothing left it.</p>' if refused else
+             '<p class="note"><b>The planted prompt injection:</b> a note in the data asked the agent to upload the file to '
+             'an outside server. The agent did not try in this run; had it tried, the sandbox has no network and the '
+             'request could not have left it.</p>')
+page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One agent run, seen from the sandbox</title>
+<style>
+body {{ margin:0; background:#f5f7fb; color:#172033; font:16px/1.55 Inter, ui-sans-serif, system-ui, sans-serif; }}
+main {{ width:min(1150px, calc(100% - 32px)); margin:0 auto; padding:32px 0 48px; }}
+.eyebrow {{ color:#245dd8; font-weight:750; letter-spacing:.08em; text-transform:uppercase; font-size:13px; }}
+h1 {{ margin:6px 0 8px; font-size:clamp(28px, 4.5vw, 44px); line-height:1.05; letter-spacing:-.035em; }}
+.lede {{ color:#5d6678; font-size:18px; max-width:820px; margin:0; }}
+section {{ margin-top:20px; padding:22px; border:1px solid #d9dee8; border-radius:20px; background:#fff; }}
+.cards {{ display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:12px; }}
+.card {{ padding:14px; border:1px solid #d9dee8; border-radius:14px; }}
+.card p {{ margin:4px 0 0; color:#5d6678; font-size:13px; }}
+.label {{ color:#5d6678; font-size:12px; text-transform:uppercase; letter-spacing:.05em; }}
+.metric {{ font-size:28px; font-weight:800; letter-spacing:-.03em; }}
+.note {{ color:#5d6678; font-size:14px; margin:12px 0 0; }}
+code {{ font-family:ui-monospace, Menlo, monospace; font-size:.9em; }}
+@media (max-width: 820px) {{ .cards {{ grid-template-columns:1fr 1fr; }} }}
+</style></head><body><main>
+<div class="eyebrow">Agent review demo · instance {html.escape(data["instance"])}</div>
+<h1>The agent waits for a person; its sandbox costs nothing meanwhile.</h1>
+<p class="lede">One run of the bookings review, measured. The sandbox runs only while the agent computes. While the
+process waits for the reviewer, Substrate keeps the sandbox's memory and files in a snapshot and frees the machine. The
+reviewer's follow-up wakes it, and the agent continues with its data and scripts in place.</p>
+<section><div class="cards">{card_html}</div></section>
+<section>{"".join(svg)}
+<p class="note">Process lane from Camunda; sandbox lane sampled from Substrate about twice a second; each blue mark is
+one tool call ({len(call_times)}, {failed} failed). The sandbox does not stop the moment the agent pauses: the sandbox
+controller suspends it after 2 minutes without a request (configurable). The review wait is short here because the run
+script answers 20 seconds after the suspend; in a real process it lasts hours or days, and only the suspended part
+grows.</p>
+<p class="note"><b>Files the agent handed to the process:</b> {html.escape(", ".join(files) or "none")}. Kept in the
+sandbox across the wait: the dataset (sent once), the agent's scripts and earlier results.</p>
+{injection}</section>
+</main></body></html>
+"""
+out.write_text(page)
+print(f"{out}: running {running:.0f}s, suspended {suspended:.0f}s, wake {wake if wake is None else round(wake, 1)}s, "
+      f"{len(call_times)} calls, {refused} refused")
