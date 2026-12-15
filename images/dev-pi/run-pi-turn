@@ -39,10 +39,12 @@ If the user asks for code changes to be opened as a Pull Request, make the edits
 and write /workspace/out/pr-request.json with keys: repoDir, owner, repo, baseBranch, branchName, commitMessage, prTitle, prBody. \
 Keep your final Slack reply concise and clear."
 
+export PI_TELEMETRY=0
+
 exec pi \
   --print \
-  --session-id "$SESSION_ID" \
-  --session-dir /workspace/.pi-sessions \
+  --offline \
+  --session "/workspace/.pi-sessions/${SESSION_ID}.jsonl" \
   --provider "${PI_PROVIDER:-openrouter}" \
   --model "${PI_MODEL:-anthropic/claude-sonnet-4.5}" \
   --append-system-prompt "$SYSTEM_PROMPT" \
