@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Fails if a tracked file, or a commit message in the given range, matches a pattern in INTERNAL_TERMS (one
+# case-insensitive extended regex per line). The list lives outside the repository (CI reads it from a secret), so the
+# check publishes nothing. It reports only file and line, or the commit, never the matching text.
+#
+# Usage: INTERNAL_TERMS=... hack/check-public-boundary [<rev-range>]
+set -euo pipefail
+
+if [[ -z "${INTERNAL_TERMS:-}" ]]; then
+  echo "check-public-boundary: INTERNAL_TERMS is empty, nothing to check" >&2
+  exit 2
+fi
+
+patterns=$(mktemp)
+trap 'rm -f "$patterns"' EXIT
+printf '%s\n' "$INTERNAL_TERMS" | sed '/^[[:space:]]*$/d' >"$patterns"
+
+found=0
+while IFS=: read -r file line; do
+  echo "internal term in ${file}:${line}"
+  found=1
+done < <(git grep -I -n -i -E -f "$patterns" -- . | cut -d: -f1,2)
+
+if [[ $# -gt 0 ]]; then
+  for commit in $(git rev-list "$1"); do
+    if git log -1 --format=%B "$commit" | grep -q -i -E -f "$patterns"; then
+      echo "internal term in the message of commit ${commit:0:12}"
+      found=1
+    fi
+  done
+fi
+
+if [[ "$found" -ne 0 ]]; then
+  echo "This repository is public: replace the internal terms above (see AGENTS.md)." >&2
+  exit 1
+fi
+echo "check-public-boundary: no internal terms"

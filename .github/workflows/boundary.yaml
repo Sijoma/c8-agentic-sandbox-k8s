@@ -1,0 +1,51 @@
+name: public boundary
+
+# This repository is public. Every push and pull request is checked for secrets (gitleaks, whole history) and for
+# internal terms (hack/check-public-boundary with the list in the INTERNAL_TERMS repository secret).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" gitleaks
+          ./gitleaks git . --no-banner --redact
+
+  internal-terms:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: internal terms
+        env:
+          INTERNAL_TERMS: ${{ secrets.INTERNAL_TERMS }}
+          RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || format('{0}..{1}', github.event.before, github.sha) }}
+        run: |
+          # A pull request from a fork gets no secrets: it is checked again on main after the merge.
+          if [ -z "$INTERNAL_TERMS" ]; then
+            echo "::warning::INTERNAL_TERMS is not available (pull request from a fork?); checked again on main"
+            exit 0
+          fi
+          case "$RANGE" in
+            0000000000000000000000000000000000000000..*) RANGE="" ;;
+          esac
+          hack/check-public-boundary ${RANGE:+"$RANGE"}
