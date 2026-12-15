@@ -43,7 +43,7 @@ and demos. A proof of concept, cloud-neutral (ADR 0006).
 | `deploy/kind/`, `deploy/templates/` | YAML | Camunda 8.10 Helm values, conformance Job, controller and WorkerPool for kind; the sandbox templates |
 | `deploy/gke/` | YAML, Bash | `install.sh` installs Substrate and the platform on GKE; `installer-job.yaml` runs it in the cluster from `images/substrate-installer` |
 | `hack/` | Bash, Python | `hack/m0-preflight_test.sh`; shellcheck on the Bash scripts; `hack/kind-setup` (prepares kind); `hack/m1-smoke --context kind-kind` (live); `hack/m4-density` (sandboxes per worker); `hack/render-timeline` (Python). `hack/lib/kind.sh` holds the shared helpers |
-| `images/` | Dockerfiles | Sandbox images (`py312`, `py312-data`), connectors runtimes (`connectors-bundle`, `connectors-sandbox`), the installer. Build from the repository root |
+| `images/` | Dockerfiles | Sandbox images (`py312`, and its target `data` with pandas), connectors runtimes (`connectors-bundle`, `connectors-sandbox`), the installer. Build from the repository root |
 | `examples/bpmn/` | BPMN | `m3a-substrate-sandbox.bpmn` (`hack/m3a-kind`); `agent-sandbox-demo.bpmn` (`hack/agent-demo`); `agent-review-demo.bpmn` with a Tasklist review (`hack/agent-review-demo`, `hack/demo-live`). The agent demos need an OpenRouter key |
 | `.github/workflows/images.yaml` | GitHub Actions | Tests everything, builds the images for amd64 and arm64, pushes them to `ghcr.io/sijoma/c8-agentic-sandbox-k8s/` on `main`. `actionlint` checks it |
 

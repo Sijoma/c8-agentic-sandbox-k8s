@@ -5,7 +5,7 @@
 #
 # Usage: hack/kind-setup --kubeconfig PATH --context NAME [--atespace c8-poc] [--data] [--worker-image REF]
 #
-# --data also builds images/py312-data (pandas, matplotlib, openpyxl) and creates the template py312-data-v1, which the
+# --data also builds the data sandbox (images/py312, target data: pandas, matplotlib, openpyxl) and creates the template py312-data-v1, which the
 # agent demos use. --worker-image is the ateworker-gvisor image of the WorkerPool, pinned by digest; by default the one
 # that `ate-setup deploy` built for kind (localhost:5001/ateworker-gvisor:latest), else Substrate's release image of the
 # version in deploy/substrate.env.
@@ -58,12 +58,12 @@ ghcr_digest() {
     "https://ghcr.io/v2/$1/manifests/$2" | tr -d '\r' | awk -F': ' 'tolower($1) == "docker-content-digest" {print $2}'
 }
 
-# build NAME DOCKERFILE [BUILD-ARG] builds an image from the repository root, pushes it to kind's registry and prints
-# it pinned by digest: Substrate takes a template image only so.
+# build NAME DOCKERFILE [TARGET] builds an image from the repository root, pushes it to kind's registry and prints it
+# pinned by digest: Substrate takes a template image only so.
 build() {
   local name="$1" dockerfile="$2" tag
   tag="${registry}/${name}:$(date +%s)"
-  docker build -q -f "${root}/${dockerfile}" ${3:+--build-arg "$3"} -t "${tag}" "${root}" >/dev/null
+  docker build -q -f "${root}/${dockerfile}" ${3:+--target "$3"} -t "${tag}" "${root}" >/dev/null
   docker push -q "${tag}" >/dev/null
   printf '%s/%s@%s\n' "${registry}" "${name}" "$(registry_digest "${name}" "${tag##*:}")"
 }
@@ -115,8 +115,7 @@ if [[ "${data}" == true ]]; then
   if kind_ate get actor-template py312-data-v1 -a "${atespace}" >/dev/null 2>&1; then
     template py312-data-v1 deploy/templates/py312-data-v1.yaml ""
   else
-    [[ -n "${py312:-}" ]] || py312="$(build c8-sandbox-py312 images/py312/Dockerfile)"
-    data_image="$(build c8-sandbox-py312-data images/py312-data/Dockerfile "BASE=${py312}")"
+    data_image="$(build c8-sandbox-py312-data images/py312/Dockerfile data)"
     template py312-data-v1 deploy/templates/py312-data-v1.yaml "${data_image}"
   fi
 fi
