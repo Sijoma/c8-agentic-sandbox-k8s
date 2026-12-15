@@ -7,7 +7,7 @@
 # Usage: hack/agent-review-demo --kubeconfig PATH --context NAME [--out FILE] [--follow-up TEXT]
 #
 # Needs Camunda from hack/m3a-kind, the Secret camunda/openrouter (see hack/agent-demo), the ActorTemplate py312-data-v1
-# (deploy/templates/py312-data-v1.yaml, image images/py312-data) and the connectors runtime on that template
+# (deploy/templates/py312-data-v1.yaml, image images/py312 target data) and the connectors runtime on that template
 # (CAMUNDA_CONNECTOR_SUBSTRATE_TEMPLATE=py312-data-v1). The timeline (default /tmp/agent-review-timeline.json) holds
 # process steps, sandbox states and the tool calls' exit codes, no command output.
 
