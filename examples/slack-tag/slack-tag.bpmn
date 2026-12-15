@@ -1,23 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Slack-tag coding agent (examples/slack-tag/README.md):
-  One Slack thread = one Camunda 8.10 process instance, backed by a Substrate sandbox running the pi coding harness.
+  Slack-tag AI coding agent (examples/slack-tag/README.md):
+  One Slack thread = one Camunda 8.10 process instance, orchestrated by Camunda's AI Agent Ad-Hoc Subprocess.
 
   Flow:
-  1. Mention @sandbox-bot in Slack -> Camunda Inbound Webhook starts the process (on kind, socket-bridge forwards
-     Socket Mode envelopes to the same webhook URL; on public K8s/GKE, Slack posts directly).
-  2. Run pi inside a dev-pi-v1 Substrate sandbox with posture "pi-github-ro" (OpenRouter key injected at atenet-egress;
-     GitHub read-only; no write token ever enters the sandbox).
-  3. If a single turn hits the PT4M protocol cap, loop with continuation mode (up to 3 times) since pi persists sessions in
-     /workspace/.pi-sessions.
-  4. Post pi's reply to the Slack thread.
-  5. Run deterministic export-pr-tree inside the sandbox. If pi left a /workspace/out/pr-request.json proposal:
-     - Post a Block Kit Approve/Reject prompt in Slack AND open a Camunda Tasklist User Task (with an interrupting
-       Message Boundary Event for the Slack buttons).
-     - On approval, 5 modeled Camunda REST Connector tasks push the branch and open the PR via GitHub's Git Data API
-       using {{secrets.GITHUB_WRITE_TOKEN}} outside the sandbox, then post the PR link to Slack.
-  6. Event-Based Gateway waits for either the next Slack thread reply (resuming the same hibernated sandbox in <1 s)
-     or an inactivity timer (PT30M) -> terminate sandbox.
+  1. Mention @camunda-tag in Slack -> Camunda Inbound Webhook starts the process (on kind, socket-bridge forwards
+     Socket Mode envelopes; on CDP/GKE, Slack posts directly).
+  2. Guardrail checks optional channel/user allowlists.
+  3. Camunda AI Agent Ad-Hoc Subprocess (io.camunda.agenticai:aiagent:subprocess:2) orchestrates 4 BPMN tools:
+     - run_coding_agent: runs pi inside an isolated dev-pi-v1 Substrate gVisor sandbox (posture: pi-github-ro; zero
+       GitHub write credentials inside the sandbox; hibernates after 30 s idle).
+     - open_draft_pr: calls export-and-publish-pr -> publish-github-pr to export git changes (text + binary blobs) and
+       open a GitHub Draft PR using Camunda's built-in createGithubAppInstallationToken.
+     - list_accessible_repos & read_github: read GitHub via Camunda's GitHub App.
+  4. Post the AI Agent's responseText to the Slack thread.
+  5. Event-Based Gateway waits for either the next Slack thread reply (resuming the same agent context and hibernated
+     sandbox in <1 s) or an inactivity timer (PT30M) -> terminate sandbox (if created).
 -->
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
   xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
