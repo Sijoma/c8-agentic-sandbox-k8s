@@ -78,6 +78,10 @@ jobs:
             build-args: IMAGES_TAG=sha-${{ github.sha }}
           - image: sandbox-controller
             dockerfile: controller/Dockerfile
+          # The connector's jar alone, for an init container beside Camunda's unchanged connectors runtime image.
+          - image: connector-jar
+            dockerfile: images/connector-jar/Dockerfile
+            maven: -DskipTests package
           # The two connectors runtimes are built on Camunda's images (camunda/connectors-bundle, camunda/connectors),
           # which keep Camunda's license terms. CI builds them to test the Dockerfiles and never publishes them
           # (test_only; an unset field is null, which GitHub's expressions treat as equal to false):

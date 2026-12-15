@@ -40,7 +40,7 @@ project site in [`docs/site/`](docs/site/index.html) (open `index.html` in a bro
 | `connector/` | Java connector (Camunda Connector SDK 8.10) that implements the sandbox protocol on Substrate |
 | `sandboxd/` | Go server inside each sandbox: runs commands, reads and writes files under `/workspace` |
 | `controller/` | Go controller: idle suspend, lifetime, cleanup |
-| `images/` | Sandbox images (Python; Python with pandas), the connectors runtime with this connector, the installer |
+| `images/` | Sandbox images (Python; Python with pandas), the connectors runtime with this connector, the connector jar alone (for an init container beside Camunda's unchanged runtime image), the installer |
 | `deploy/kind/`, `deploy/gke/`, `deploy/templates/` | Install on kind and on GKE, sandbox templates |
 | `test/conformance/` | The image of the protocol conformance and isolation checks, run as a Job in the cluster; the checks are in `connector/src/test/` |
 | `examples/` | BPMN processes (a bookings review with a person in the loop), demo data, an egress credential example |
