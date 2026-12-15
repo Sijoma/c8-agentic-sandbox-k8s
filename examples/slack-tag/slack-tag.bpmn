@@ -209,7 +209,7 @@
           <zeebe:input source="POST" target="method" />
           <zeebe:input source="https://slack.com/api/chat.postMessage" target="url" />
           <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json&quot;}" target="headers" />
-          <zeebe:input source="={channel: channel, thread_ts: threadTs, text: if agent != null and agent.response != null and agent.response != &quot;&quot; then agent.response else &quot;Done.&quot;}" target="body" />
+          <zeebe:input source="={channel: channel, thread_ts: threadTs, text: if agent != null and agent.responseText != null and agent.responseText != &quot;&quot; then agent.responseText else &quot;Done.&quot;}" target="body" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
       <bpmn:incoming>f_agent_reply</bpmn:incoming>
