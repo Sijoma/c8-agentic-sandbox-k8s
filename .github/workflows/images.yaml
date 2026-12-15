@@ -15,7 +15,9 @@ on:
       - deploy/substrate.env
       - deploy/gke/**
       - deploy/templates/py312-v1.yaml
+      - deploy/templates/dev-pi-v1.yaml
       - deploy/kind/controller.yaml
+      - examples/slack-tag/**
       - hack/lib/kind.sh
       - .github/workflows/images.yaml
   pull_request:
@@ -46,6 +48,11 @@ jobs:
       - name: controller
         working-directory: controller
         run: go vet ./... && go test -race ./...
+      - name: slack-tag socket-bridge
+        working-directory: examples/slack-tag/socket-bridge
+        run: go vet ./... && go test -race ./...
+      - name: slack-tag export-pr-tree
+        run: python3 examples/slack-tag/export_pr_tree_test.py
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -70,6 +77,9 @@ jobs:
           # The sandbox with pandas, matplotlib and openpyxl, for the agent demos.
           - image: sandbox-py312-data
             dockerfile: images/py312-data/Dockerfile
+          # The coding sandbox with pi, git, ripgrep, Python 3.12, Node.js, and Go (examples/slack-tag).
+          - image: sandbox-dev-pi
+            dockerfile: images/dev-pi/Dockerfile
           # The Substrate install as a Job in the cluster (deploy/gke/installer-job.yaml). It installs the
           # images of its own commit.
           - image: substrate-installer

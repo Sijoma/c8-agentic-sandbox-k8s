@@ -1,0 +1,16 @@
+{
+  "pi-github-ro": {
+    "template": "dev-pi-v1",
+    "rules": [
+      {
+        "hosts": ["eu.openrouter.ai", "openrouter.ai"],
+        "header": "Authorization",
+        "prefix": "Bearer ",
+        "credential": "ate-secret://k8s.io/default/c8-sandbox-credentials/openrouter/api-key"
+      },
+      {
+        "hosts": ["github.com", "api.github.com", "objects.githubusercontent.com"]
+      }
+    ]
+  }
+}

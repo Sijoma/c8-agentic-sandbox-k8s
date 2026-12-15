@@ -1,0 +1,32 @@
+{
+  "executionPlatform": "Camunda Cloud",
+  "executionPlatformVersion": "8.10.0",
+  "exporter": { "name": "hand-written", "version": "1" },
+  "schemaVersion": 18,
+  "id": "slack-pr-approval-form",
+  "type": "default",
+  "components": [
+    {
+      "type": "text",
+      "id": "heading",
+      "text": "## Approve Pull Request Proposal\n\nThe sandbox agent (`pi`) proposed changes in **{{prProposal.owner}}/{{prProposal.repo}}** on branch `{{prProposal.branchName}}` (base `{{prProposal.baseBranch}}`).\n\n**Title:** {{prProposal.prTitle}}\n\n**Changed files:**\n```\n{{prProposal.diffSummary}}\n```\n\nThe sandbox has **no write token** for GitHub. Approving here (or clicking Approve in Slack) triggers Camunda's out-of-sandbox REST connector tasks to create the branch and open the PR."
+    },
+    {
+      "type": "radio",
+      "id": "decision",
+      "key": "prDecision",
+      "label": "Decision",
+      "values": [
+        { "label": "Approve and open Pull Request", "value": "approve" },
+        { "label": "Reject proposal", "value": "reject" }
+      ],
+      "validate": { "required": true }
+    },
+    {
+      "type": "textfield",
+      "id": "reviewerNote",
+      "key": "prReviewerNote",
+      "label": "Optional note for the Slack thread"
+    }
+  ]
+}

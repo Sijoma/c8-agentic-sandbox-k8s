@@ -1,0 +1,433 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Slack-tag coding agent (examples/slack-tag/README.md):
+  One Slack thread = one Camunda 8.10 process instance, backed by a Substrate sandbox running the pi coding harness.
+
+  Flow:
+  1. Mention @sandbox-bot in Slack -> Camunda Inbound Webhook starts the process (on kind, socket-bridge forwards
+     Socket Mode envelopes to the same webhook URL; on public K8s/GKE, Slack posts directly).
+  2. Run pi inside a dev-pi-v1 Substrate sandbox with posture "pi-github-ro" (OpenRouter key injected at atenet-egress;
+     GitHub read-only; no write token ever enters the sandbox).
+  3. If a single turn hits the PT4M protocol cap, loop with continuation mode (up to 3 times) since pi persists sessions in
+     /workspace/.pi-sessions.
+  4. Post pi's reply to the Slack thread.
+  5. Run deterministic export-pr-tree inside the sandbox. If pi left a /workspace/out/pr-request.json proposal:
+     - Post a Block Kit Approve/Reject prompt in Slack AND open a Camunda Tasklist User Task (with an interrupting
+       Message Boundary Event for the Slack buttons).
+     - On approval, 5 modeled Camunda REST Connector tasks push the branch and open the PR via GitHub's Git Data API
+       using {{secrets.GITHUB_WRITE_TOKEN}} outside the sandbox, then post the PR link to Slack.
+  6. Event-Based Gateway waits for either the next Slack thread reply (resuming the same hibernated sandbox in <1 s)
+     or an inactivity timer (PT30M) -> terminate sandbox.
+-->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+  id="slack-tag-definitions"
+  targetNamespace="http://bpmn.io/schema/bpmn"
+  exporter="hand-written"
+  exporterVersion="1"
+  modeler:executionPlatform="Camunda Cloud"
+  modeler:executionPlatformVersion="8.10.0">
+
+  <bpmn:message id="msg_slack_reply" name="slack-tag-reply">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=threadKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmn:message id="msg_pr_decision" name="slack-tag-pr-decision">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=threadKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmn:process id="slack-tag-agent" name="Slack-tag coding agent (Substrate + pi)" isExecutable="true">
+    <!-- 1. Trigger: Slack app_mention via Camunda Inbound Webhook -->
+    <bpmn:startEvent id="start_mention" name="Slack @mention">
+      <bpmn:extensionElements>
+        <zeebe:properties>
+          <zeebe:property name="inbound.type" value="io.camunda:webhook:1" />
+          <zeebe:property name="inbound.subtype" value="ConfigurableInboundWebhook" />
+          <zeebe:property name="inbound.context" value="slack-tag-mention" />
+          <zeebe:property name="inbound.verificationExpression" value="=if request.body.type = &quot;url_verification&quot; then {status: 200, body: {challenge: request.body.challenge}} else null" />
+          <zeebe:property name="inbound.activationCondition" value="=request.body.event.type = &quot;app_mention&quot; and request.body.event.bot_id = null" />
+          <zeebe:property name="inbound.variableMapping" value="={channel: request.body.event.channel, threadTs: request.body.event.ts, threadKey: request.body.event.channel + &quot;:&quot; + request.body.event.ts, sessionId: replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), requestKey: &quot;slack-tag-&quot; + replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), promptText: request.body.event.text, senderUser: request.body.event.user, sandboxHandle: null, continuations: 0}" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f_start_turn</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:sequenceFlow id="f_start_turn" sourceRef="start_mention" targetRef="run_pi_turn" />
+
+    <!-- 2. Run one pi turn inside the Substrate sandbox (posture: pi-github-ro) -->
+    <bpmn:serviceTask id="run_pi_turn" name="Run pi turn in sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="2" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, handle: sandboxHandle, timeout: &quot;PT4M&quot;, command: if continuations &gt; 0 then &quot;run-pi-turn &quot; + sessionId + &quot; --continue&quot; else &quot;printf '%s' '&quot; + replace(promptText, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' &gt; /workspace/.turn-prompt.txt &amp;&amp; run-pi-turn &quot; + sessionId}" target="data.toolCall" />
+          <zeebe:input source="pi-github-ro" target="data.posture" />
+          <zeebe:output source="=piResult" target="piResult" />
+          <zeebe:output source="=if piResult.handle != null then piResult.handle else sandboxHandle" target="sandboxHandle" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="piResult" />
+          <zeebe:header key="retryBackoff" value="PT10S" />
+        </zeebe:taskHeaders>
+        <zeebe:properties>
+          <zeebe:property name="sandboxMode" value="standalone" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_start_turn</bpmn:incoming>
+      <bpmn:incoming>f_continue_loop</bpmn:incoming>
+      <bpmn:incoming>f_reply_loop</bpmn:incoming>
+      <bpmn:outgoing>f_turn_gw</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_turn_gw" sourceRef="run_pi_turn" targetRef="gw_timeout" />
+
+    <!-- 3. Continue automatically if a single turn hit the PT4M protocol cap (up to 3 continuations) -->
+    <bpmn:exclusiveGateway id="gw_timeout" name="Timed out?" default="f_to_reply">
+      <bpmn:incoming>f_turn_gw</bpmn:incoming>
+      <bpmn:outgoing>f_to_continue</bpmn:outgoing>
+      <bpmn:outgoing>f_to_reply</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="f_to_continue" name="Yes (&lt;3)" sourceRef="gw_timeout" targetRef="post_continuing">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=piResult.status = "ok" and piResult.result.timedOut = true and continuations &lt; 3</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:serviceTask id="post_continuing" name="Post continuing status to Slack">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="2" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.postMessage" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, thread_ts: threadTs, text: &quot;Still working on this in the sandbox — continuing...&quot;}" target="body" />
+          <zeebe:output source="=continuations + 1" target="continuations" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_to_continue</bpmn:incoming>
+      <bpmn:outgoing>f_continue_loop</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_continue_loop" sourceRef="post_continuing" targetRef="run_pi_turn" />
+
+    <!-- 4. Post pi's response back to the Slack thread -->
+    <bpmn:sequenceFlow id="f_to_reply" name="Done" sourceRef="gw_timeout" targetRef="post_slack_reply" />
+
+    <bpmn:serviceTask id="post_slack_reply" name="Post reply to Slack thread">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.postMessage" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, thread_ts: threadTs, text: if piResult.status = &quot;ok&quot; and piResult.result.output != &quot;&quot; then piResult.result.output else &quot;Sandbox finished with status: &quot; + string(piResult.status)}" target="body" />
+          <zeebe:output source="=0" target="continuations" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_to_reply</bpmn:incoming>
+      <bpmn:outgoing>f_reply_export</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_reply_export" sourceRef="post_slack_reply" targetRef="export_pr_tree" />
+
+    <!-- 5. Check for a PR proposal in /workspace/out/pr-request.json -->
+    <bpmn:serviceTask id="export_pr_tree" name="Export PR proposal (if any)" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="2" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, handle: sandboxHandle, timeout: &quot;PT30S&quot;, command: &quot;export-pr-tree --consume&quot;}" target="data.toolCall" />
+          <zeebe:input source="pi-github-ro" target="data.posture" />
+          <zeebe:output source="=if exportResult.status = &quot;ok&quot; and exportResult.result.exitCode = 0 then from json(exportResult.result.output) else {hasPr: false}" target="prProposal" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="exportResult" />
+          <zeebe:header key="retryBackoff" value="PT5S" />
+        </zeebe:taskHeaders>
+        <zeebe:properties>
+          <zeebe:property name="sandboxMode" value="standalone" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_reply_export</bpmn:incoming>
+      <bpmn:outgoing>f_export_gw</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_export_gw" sourceRef="export_pr_tree" targetRef="gw_has_pr" />
+
+    <bpmn:exclusiveGateway id="gw_has_pr" name="PR proposed?" default="f_no_pr">
+      <bpmn:incoming>f_export_gw</bpmn:incoming>
+      <bpmn:outgoing>f_has_pr</bpmn:outgoing>
+      <bpmn:outgoing>f_no_pr</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="f_no_pr" name="No" sourceRef="gw_has_pr" targetRef="gw_wait" />
+
+    <!-- 6. Human approval gate: Slack Approve/Reject buttons + Tasklist User Task -->
+    <bpmn:sequenceFlow id="f_has_pr" name="Yes" sourceRef="gw_has_pr" targetRef="post_approval_prompt">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=prProposal.hasPr = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:serviceTask id="post_approval_prompt" name="Post PR approval buttons to Slack">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.postMessage" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, thread_ts: threadTs, text: &quot;PR proposal ready for &quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;: &quot; + prProposal.prTitle, blocks: [{type: &quot;section&quot;, text: {type: &quot;mrkdwn&quot;, text: &quot;*PR Proposal:* &quot; + prProposal.prTitle + &quot;\n*Repo:* `&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;` (`&quot; + prProposal.branchName + &quot;` -&gt; `&quot; + prProposal.baseBranch + &quot;`)\n```&quot; + prProposal.diffSummary + &quot;```&quot;}}, {type: &quot;actions&quot;, elements: [{type: &quot;button&quot;, text: {type: &quot;plain_text&quot;, text: &quot;Approve &amp; Open PR&quot;}, style: &quot;primary&quot;, action_id: &quot;pr_approve&quot;, value: &quot;approve&quot;}, {type: &quot;button&quot;, text: {type: &quot;plain_text&quot;, text: &quot;Reject&quot;}, style: &quot;danger&quot;, action_id: &quot;pr_reject&quot;, value: &quot;reject&quot;}]}]}" target="body" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_has_pr</bpmn:incoming>
+      <bpmn:outgoing>f_prompt_task</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_prompt_task" sourceRef="post_approval_prompt" targetRef="approve_pr_task" />
+
+    <bpmn:userTask id="approve_pr_task" name="Approve Pull Request (Tasklist or Slack)">
+      <bpmn:extensionElements>
+        <zeebe:userTask />
+        <zeebe:formDefinition formId="slack-pr-approval-form" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_prompt_task</bpmn:incoming>
+      <bpmn:outgoing>f_tasklist_decision</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:boundaryEvent id="boundary_slack_decision" name="Slack button clicked" attachedToRef="approve_pr_task" cancelActivity="true">
+      <bpmn:extensionElements>
+        <zeebe:properties>
+          <zeebe:property name="inbound.type" value="io.camunda:webhook:1" />
+          <zeebe:property name="inbound.subtype" value="ConfigurableInboundWebhook" />
+          <zeebe:property name="inbound.context" value="slack-tag-approval" />
+          <zeebe:property name="inbound.correlationKeyExpression" value="=request.body.threadKey" />
+          <zeebe:property name="inbound.variableMapping" value="={prDecision: request.body.decision, prReviewerNote: &quot;Decided in Slack by &lt;@&quot; + request.body.user + &quot;&gt;&quot;}" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f_slack_decision</bpmn:outgoing>
+      <bpmn:messageEventDefinition messageRef="msg_pr_decision" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:sequenceFlow id="f_tasklist_decision" sourceRef="approve_pr_task" targetRef="gw_pr_decision" />
+    <bpmn:sequenceFlow id="f_slack_decision" sourceRef="boundary_slack_decision" targetRef="gw_pr_decision" />
+
+    <bpmn:exclusiveGateway id="gw_pr_decision" name="Approved?" default="f_pr_rejected">
+      <bpmn:incoming>f_tasklist_decision</bpmn:incoming>
+      <bpmn:incoming>f_slack_decision</bpmn:incoming>
+      <bpmn:outgoing>f_pr_approved</bpmn:outgoing>
+      <bpmn:outgoing>f_pr_rejected</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- 7. Out-of-sandbox GitHub Git Data API push (write token never enters Substrate) -->
+    <bpmn:sequenceFlow id="f_pr_approved" name="Approve" sourceRef="gw_pr_decision" targetRef="gh_get_ref">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=prDecision = "approve"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:serviceTask id="gh_get_ref" name="GitHub: Get base ref">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="GET" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/ref/heads/&quot; + prProposal.baseBranch" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.GITHUB_WRITE_TOKEN}}&quot;, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:output source="=response.body.object.sha" target="baseSha" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_pr_approved</bpmn:incoming>
+      <bpmn:outgoing>f_gh_1</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_gh_1" sourceRef="gh_get_ref" targetRef="gh_create_tree" />
+
+    <bpmn:serviceTask id="gh_create_tree" name="GitHub: Create tree">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/trees&quot;" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.GITHUB_WRITE_TOKEN}}&quot;, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={base_tree: baseSha, tree: prProposal.tree}" target="body" />
+          <zeebe:output source="=response.body.sha" target="newTreeSha" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_gh_1</bpmn:incoming>
+      <bpmn:outgoing>f_gh_2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_gh_2" sourceRef="gh_create_tree" targetRef="gh_create_commit" />
+
+    <bpmn:serviceTask id="gh_create_commit" name="GitHub: Create commit">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/commits&quot;" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.GITHUB_WRITE_TOKEN}}&quot;, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={message: prProposal.commitMessage, tree: newTreeSha, parents: [baseSha]}" target="body" />
+          <zeebe:output source="=response.body.sha" target="newCommitSha" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_gh_2</bpmn:incoming>
+      <bpmn:outgoing>f_gh_3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_gh_3" sourceRef="gh_create_commit" targetRef="gh_create_ref" />
+
+    <bpmn:serviceTask id="gh_create_ref" name="GitHub: Create branch">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/refs&quot;" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.GITHUB_WRITE_TOKEN}}&quot;, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={ref: &quot;refs/heads/&quot; + prProposal.branchName, sha: newCommitSha}" target="body" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_gh_3</bpmn:incoming>
+      <bpmn:outgoing>f_gh_4</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_gh_4" sourceRef="gh_create_ref" targetRef="gh_open_pr" />
+
+    <bpmn:serviceTask id="gh_open_pr" name="GitHub: Open Pull Request">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/pulls&quot;" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.GITHUB_WRITE_TOKEN}}&quot;, &quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={title: prProposal.prTitle, body: prProposal.prBody, head: prProposal.branchName, base: prProposal.baseBranch}" target="body" />
+          <zeebe:output source="=response.body.html_url" target="prUrl" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_gh_4</bpmn:incoming>
+      <bpmn:outgoing>f_gh_5</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_gh_5" sourceRef="gh_open_pr" targetRef="post_pr_opened" />
+
+    <bpmn:serviceTask id="post_pr_opened" name="Post PR link to Slack">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.postMessage" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, thread_ts: threadTs, text: &quot;Pull Request opened: &quot; + prUrl}" target="body" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_gh_5</bpmn:incoming>
+      <bpmn:outgoing>f_pr_done_wait</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_pr_done_wait" sourceRef="post_pr_opened" targetRef="gw_wait" />
+
+    <bpmn:sequenceFlow id="f_pr_rejected" name="Reject" sourceRef="gw_pr_decision" targetRef="post_pr_rejected" />
+
+    <bpmn:serviceTask id="post_pr_rejected" name="Post rejection note to Slack">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.postMessage" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, thread_ts: threadTs, text: &quot;PR proposal rejected. Reply in this thread if you want me to adjust the changes.&quot;}" target="body" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_pr_rejected</bpmn:incoming>
+      <bpmn:outgoing>f_reject_wait</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_reject_wait" sourceRef="post_pr_rejected" targetRef="gw_wait" />
+
+    <!-- 8. Wait for next Slack thread reply (sandbox hibernates at 30 s idle, resumes in <1 s) or inactivity timeout -->
+    <bpmn:eventBasedGateway id="gw_wait" name="Wait for reply or idle timeout">
+      <bpmn:incoming>f_no_pr</bpmn:incoming>
+      <bpmn:incoming>f_pr_done_wait</bpmn:incoming>
+      <bpmn:incoming>f_reject_wait</bpmn:incoming>
+      <bpmn:outgoing>f_wait_reply</bpmn:outgoing>
+      <bpmn:outgoing>f_wait_timer</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+
+    <bpmn:sequenceFlow id="f_wait_reply" sourceRef="gw_wait" targetRef="catch_slack_reply" />
+
+    <bpmn:intermediateCatchEvent id="catch_slack_reply" name="Thread reply received">
+      <bpmn:extensionElements>
+        <zeebe:properties>
+          <zeebe:property name="inbound.type" value="io.camunda:webhook:1" />
+          <zeebe:property name="inbound.subtype" value="ConfigurableInboundWebhook" />
+          <zeebe:property name="inbound.context" value="slack-tag-reply" />
+          <zeebe:property name="inbound.correlationKeyExpression" value="=request.body.event.channel + &quot;:&quot; + request.body.event.thread_ts" />
+          <zeebe:property name="inbound.activationCondition" value="=request.body.event.bot_id = null and request.body.event.thread_ts != null" />
+          <zeebe:property name="inbound.variableMapping" value="={promptText: request.body.event.text, senderUser: request.body.event.user, continuations: 0}" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_wait_reply</bpmn:incoming>
+      <bpmn:outgoing>f_reply_loop</bpmn:outgoing>
+      <bpmn:messageEventDefinition messageRef="msg_slack_reply" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:sequenceFlow id="f_reply_loop" sourceRef="catch_slack_reply" targetRef="run_pi_turn" />
+
+    <bpmn:sequenceFlow id="f_wait_timer" sourceRef="gw_wait" targetRef="catch_idle_timer" />
+
+    <bpmn:intermediateCatchEvent id="catch_idle_timer" name="30 min idle">
+      <bpmn:incoming>f_wait_timer</bpmn:incoming>
+      <bpmn:outgoing>f_timer_terminate</bpmn:outgoing>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT30M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:sequenceFlow id="f_timer_terminate" sourceRef="catch_idle_timer" targetRef="terminate_sandbox" />
+
+    <bpmn:serviceTask id="terminate_sandbox" name="Terminate sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &quot;terminate&quot;, handle: sandboxHandle}" target="data.toolCall" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="terminated" />
+          <zeebe:header key="retryBackoff" value="PT10S" />
+        </zeebe:taskHeaders>
+        <zeebe:properties>
+          <zeebe:property name="sandboxMode" value="standalone" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_timer_terminate</bpmn:incoming>
+      <bpmn:outgoing>f_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_end" sourceRef="terminate_sandbox" targetRef="end_session" />
+
+    <bpmn:endEvent id="end_session" name="Thread closed">
+      <bpmn:incoming>f_end</bpmn:incoming>
+    </bpmn:endEvent>
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="slack-tag-agent">
+      <bpmndi:BPMNShape id="start_mention_di" bpmnElement="start_mention"><dc:Bounds x="152" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="run_pi_turn_di" bpmnElement="run_pi_turn"><dc:Bounds x="250" y="180" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_timeout_di" bpmnElement="gw_timeout" isMarkerVisible="true"><dc:Bounds x="425" y="195" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="post_continuing_di" bpmnElement="post_continuing"><dc:Bounds x="390" y="60" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="post_slack_reply_di" bpmnElement="post_slack_reply"><dc:Bounds x="530" y="180" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="export_pr_tree_di" bpmnElement="export_pr_tree"><dc:Bounds x="700" y="180" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_has_pr_di" bpmnElement="gw_has_pr" isMarkerVisible="true"><dc:Bounds x="875" y="195" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="post_approval_prompt_di" bpmnElement="post_approval_prompt"><dc:Bounds x="980" y="320" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="approve_pr_task_di" bpmnElement="approve_pr_task"><dc:Bounds x="1150" y="320" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="boundary_slack_decision_di" bpmnElement="boundary_slack_decision"><dc:Bounds x="1192" y="382" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_pr_decision_di" bpmnElement="gw_pr_decision" isMarkerVisible="true"><dc:Bounds x="1325" y="335" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_get_ref_di" bpmnElement="gh_get_ref"><dc:Bounds x="1430" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_tree_di" bpmnElement="gh_create_tree"><dc:Bounds x="1570" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_commit_di" bpmnElement="gh_create_commit"><dc:Bounds x="1710" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_ref_di" bpmnElement="gh_create_ref"><dc:Bounds x="1850" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_open_pr_di" bpmnElement="gh_open_pr"><dc:Bounds x="1990" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="post_pr_opened_di" bpmnElement="post_pr_opened"><dc:Bounds x="2130" y="320" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="post_pr_rejected_di" bpmnElement="post_pr_rejected"><dc:Bounds x="1430" y="450" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_wait_di" bpmnElement="gw_wait"><dc:Bounds x="2305" y="195" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="catch_slack_reply_di" bpmnElement="catch_slack_reply"><dc:Bounds x="2312" y="82" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="catch_idle_timer_di" bpmnElement="catch_idle_timer"><dc:Bounds x="2422" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="terminate_sandbox_di" bpmnElement="terminate_sandbox"><dc:Bounds x="2510" y="180" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_session_di" bpmnElement="end_session"><dc:Bounds x="2682" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

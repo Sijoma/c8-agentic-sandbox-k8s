@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Runs one non-interactive pi coding-agent turn inside the sandbox.
+# Reads the user prompt from /workspace/.turn-prompt.txt so untrusted Slack text
+# is never interpolated into a shell command.
+set -euo pipefail
+
+if [[ $# -lt 1 ]]; then
+  echo "usage: run-pi-turn <session-id> [--continue]" >&2
+  exit 2
+fi
+
+SESSION_ID="$1"
+CONTINUE="${2:-}"
+
+if [[ ! "$SESSION_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "invalid session id" >&2
+  exit 2
+fi
+
+mkdir -p /workspace/.pi-sessions /workspace/out
+
+if [[ "$CONTINUE" == "--continue" ]]; then
+  PROMPT="Continue from where you left off and finish the task."
+else
+  PROMPT_FILE="/workspace/.turn-prompt.txt"
+  if [[ ! -f "$PROMPT_FILE" ]]; then
+    echo "missing $PROMPT_FILE" >&2
+    exit 2
+  fi
+  PROMPT="$(cat "$PROMPT_FILE")"
+fi
+
+SYSTEM_PROMPT="You are a coding and data-analysis assistant invoked from a Slack thread inside an isolated Linux sandbox (/workspace). \
+Files in /workspace persist between replies. \
+You have git, rg, fd, jq, Python 3.12 (pandas, matplotlib, pytest), Node.js, and Go. \
+You can clone public GitHub repositories (or private ones if configured) over HTTPS, inspect code, edit files, and run tests. \
+You do NOT have permission to push directly to GitHub. \
+If the user asks for code changes to be opened as a Pull Request, make the edits in the cloned repo (leave them uncommitted in the working tree) \
+and write /workspace/out/pr-request.json with keys: repoDir, owner, repo, baseBranch, branchName, commitMessage, prTitle, prBody. \
+Keep your final Slack reply concise and clear."
+
+exec pi \
+  --print \
+  --session-id "$SESSION_ID" \
+  --session-dir /workspace/.pi-sessions \
+  --provider "${PI_PROVIDER:-openrouter}" \
+  --model "${PI_MODEL:-anthropic/claude-sonnet-4.5}" \
+  --append-system-prompt "$SYSTEM_PROMPT" \
+  "$PROMPT"
