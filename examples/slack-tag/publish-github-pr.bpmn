@@ -31,13 +31,15 @@
     <bpmn:serviceTask id="gh_get_ref" name="GitHub: Get base ref">
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultExpression" value="={baseSha: response.body.object.sha}" />
+        </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="GET" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/ref/heads/&quot; + prProposal.baseBranch" target="url" />
           <zeebe:input source="bearer" target="authentication.type" />
           <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
           <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
-          <zeebe:output source="=response.body.object.sha" target="baseSha" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
       <bpmn:incoming>f_p0</bpmn:incoming>
@@ -49,6 +51,9 @@
     <bpmn:serviceTask id="gh_create_blobs" name="GitHub: Upload binary blobs">
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="blobRes" />
+        </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/blobs&quot;" target="url" />
@@ -56,7 +61,7 @@
           <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
           <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
           <zeebe:input source="={content: blob.contentBase64, encoding: &quot;base64&quot;}" target="body" />
-          <zeebe:output source="={path: blob.path, mode: blob.mode, type: &quot;blob&quot;, sha: response.body.sha}" target="blobTreeEntry" />
+          <zeebe:output source="={path: blob.path, mode: blob.mode, type: &quot;blob&quot;, sha: blobRes.body.sha}" target="blobTreeEntry" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
       <bpmn:incoming>f_p1</bpmn:incoming>
@@ -72,6 +77,9 @@
     <bpmn:serviceTask id="gh_create_tree" name="GitHub: Create tree">
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultExpression" value="={newTreeSha: response.body.sha}" />
+        </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/trees&quot;" target="url" />
@@ -79,7 +87,6 @@
           <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
           <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
           <zeebe:input source="={base_tree: baseSha, tree: concatenate(prProposal.tree, if blobTreeEntries != null then blobTreeEntries else [])}" target="body" />
-          <zeebe:output source="=response.body.sha" target="newTreeSha" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
       <bpmn:incoming>f_p1b</bpmn:incoming>
@@ -90,6 +97,9 @@
     <bpmn:serviceTask id="gh_create_commit" name="GitHub: Create commit">
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultExpression" value="={newCommitSha: response.body.sha}" />
+        </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/commits&quot;" target="url" />
@@ -97,7 +107,6 @@
           <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
           <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
           <zeebe:input source="={message: prProposal.commitMessage, tree: newTreeSha, parents: [baseSha]}" target="body" />
-          <zeebe:output source="=response.body.sha" target="newCommitSha" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
       <bpmn:incoming>f_p2</bpmn:incoming>
@@ -125,6 +134,9 @@
     <bpmn:serviceTask id="gh_open_pr" name="GitHub: Open Pull Request">
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultExpression" value="={prUrl: response.body.html_url}" />
+        </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/pulls&quot;" target="url" />
@@ -132,7 +144,6 @@
           <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
           <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
           <zeebe:input source="={title: prProposal.prTitle, body: prProposal.prBody, head: prProposal.branchName, base: prProposal.baseBranch}" target="body" />
-          <zeebe:output source="=response.body.html_url" target="prUrl" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
       <bpmn:incoming>f_p4</bpmn:incoming>
