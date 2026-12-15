@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Reusable child process: publishes an atomic multi-file GitHub Pull Request via the
+  GitHub Git Data API using Camunda's built-in GitHub App authentication
+  (createGithubAppInstallationToken). No PATs; no write credentials ever enter a sandbox.
+
+  Input variable:
+    prProposal: {owner, repo, baseBranch, branchName, commitMessage, prTitle, prBody, tree}
+  Output variable:
+    prUrl: string
+-->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  xmlns:modeler="http://camunda.org/schema/modeler/1.0"
+                  id="publish-github-pr-definitions"
+                  targetNamespace="http://camunda.org/examples/slack-tag"
+                  exporter="Camunda Modeler"
+                  exporterVersion="5.30.0"
+                  modeler:executionPlatform="Camunda Cloud"
+                  modeler:executionPlatformVersion="8.10.0">
+
+  <bpmn:process id="publish-github-pr" name="Publish GitHub Pull Request" isExecutable="true">
+    <bpmn:startEvent id="start_publish" name="PR approved">
+      <bpmn:outgoing>f_p0</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f_p0" sourceRef="start_publish" targetRef="gh_get_ref" />
+
+    <bpmn:serviceTask id="gh_get_ref" name="GitHub: Get base ref">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="GET" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/ref/heads/&quot; + prProposal.baseBranch" target="url" />
+          <zeebe:input source="bearer" target="authentication.type" />
+          <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
+          <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:output source="=response.body.object.sha" target="baseSha" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_p0</bpmn:incoming>
+      <bpmn:outgoing>f_p1</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_p1" sourceRef="gh_get_ref" targetRef="gh_create_tree" />
+
+    <bpmn:serviceTask id="gh_create_tree" name="GitHub: Create tree">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/trees&quot;" target="url" />
+          <zeebe:input source="bearer" target="authentication.type" />
+          <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
+          <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={base_tree: baseSha, tree: prProposal.tree}" target="body" />
+          <zeebe:output source="=response.body.sha" target="newTreeSha" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_p1</bpmn:incoming>
+      <bpmn:outgoing>f_p2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_p2" sourceRef="gh_create_tree" targetRef="gh_create_commit" />
+
+    <bpmn:serviceTask id="gh_create_commit" name="GitHub: Create commit">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/commits&quot;" target="url" />
+          <zeebe:input source="bearer" target="authentication.type" />
+          <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
+          <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={message: prProposal.commitMessage, tree: newTreeSha, parents: [baseSha]}" target="body" />
+          <zeebe:output source="=response.body.sha" target="newCommitSha" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_p2</bpmn:incoming>
+      <bpmn:outgoing>f_p3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_p3" sourceRef="gh_create_commit" targetRef="gh_create_ref" />
+
+    <bpmn:serviceTask id="gh_create_ref" name="GitHub: Create branch">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/refs&quot;" target="url" />
+          <zeebe:input source="bearer" target="authentication.type" />
+          <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
+          <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={ref: &quot;refs/heads/&quot; + prProposal.branchName, sha: newCommitSha}" target="body" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_p3</bpmn:incoming>
+      <bpmn:outgoing>f_p4</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_p4" sourceRef="gh_create_ref" targetRef="gh_open_pr" />
+
+    <bpmn:serviceTask id="gh_open_pr" name="GitHub: Open Pull Request">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/pulls&quot;" target="url" />
+          <zeebe:input source="bearer" target="authentication.type" />
+          <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
+          <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
+          <zeebe:input source="={title: prProposal.prTitle, body: prProposal.prBody, head: prProposal.branchName, base: prProposal.baseBranch}" target="body" />
+          <zeebe:output source="=response.body.html_url" target="prUrl" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_p4</bpmn:incoming>
+      <bpmn:outgoing>f_p5</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_p5" sourceRef="gh_open_pr" targetRef="end_publish" />
+
+    <bpmn:endEvent id="end_publish" name="PR opened">
+      <bpmn:incoming>f_p5</bpmn:incoming>
+    </bpmn:endEvent>
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="publish_diagram">
+    <bpmndi:BPMNPlane id="publish_plane" bpmnElement="publish-github-pr">
+      <bpmndi:BPMNShape id="start_publish_di" bpmnElement="start_publish"><dc:Bounds x="80" y="102" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_get_ref_di" bpmnElement="gh_get_ref"><dc:Bounds x="165" y="80" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_tree_di" bpmnElement="gh_create_tree"><dc:Bounds x="315" y="80" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_commit_di" bpmnElement="gh_create_commit"><dc:Bounds x="465" y="80" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_create_ref_di" bpmnElement="gh_create_ref"><dc:Bounds x="615" y="80" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gh_open_pr_di" bpmnElement="gh_open_pr"><dc:Bounds x="765" y="80" width="110" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_publish_di" bpmnElement="end_publish"><dc:Bounds x="922" y="102" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f_p0_di" bpmnElement="f_p0"><di:waypoint x="116" y="120" /><di:waypoint x="165" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_p1_di" bpmnElement="f_p1"><di:waypoint x="275" y="120" /><di:waypoint x="315" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_p2_di" bpmnElement="f_p2"><di:waypoint x="425" y="120" /><di:waypoint x="465" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_p3_di" bpmnElement="f_p3"><di:waypoint x="575" y="120" /><di:waypoint x="615" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_p4_di" bpmnElement="f_p4"><di:waypoint x="725" y="120" /><di:waypoint x="765" y="120" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_p5_di" bpmnElement="f_p5"><di:waypoint x="875" y="120" /><di:waypoint x="922" y="120" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
