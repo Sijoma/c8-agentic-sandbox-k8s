@@ -166,10 +166,9 @@ public final class GrpcActorApi implements ActorApi {
         policy.addRules(Ateapi.EgressRule.newBuilder().setHttps(https));
       } else {
         // Without a key the gateway only checks the destination and passes TLS through: any template works.
-        Ateapi.TlsPassthroughRule.Builder passthrough = Ateapi.TlsPassthroughRule.newBuilder().addAllHostnames(rule.hosts());
-        if (!rule.ports().isEmpty()) {
-          passthrough.setPorts(ports);
-        }
+        // Substrate requires a passthrough rule's ports (it defaults only an HTTPS rule's), so no ports means 443 here.
+        Ateapi.TlsPassthroughRule.Builder passthrough = Ateapi.TlsPassthroughRule.newBuilder().addAllHostnames(rule.hosts())
+            .setPorts(rule.ports().isEmpty() ? Ateapi.Ports.newBuilder().addNumbers(443).build() : ports);
         policy.addRules(Ateapi.EgressRule.newBuilder().setTlsPassthrough(passthrough));
       }
     }

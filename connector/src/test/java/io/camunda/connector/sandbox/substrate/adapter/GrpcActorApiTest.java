@@ -184,6 +184,19 @@ class GrpcActorApiTest {
     assertThat(plain.getPorts().getNumbersList()).containsExactly(443, 8443);
   }
 
+  // Substrate requires the ports of a passthrough rule (it defaults only those of an HTTPS rule), so a rule without
+  // ports, which the posture documents as port 443, must name 443 itself.
+  @Test
+  void createEgressPolicySendsPort443ForAPassthroughRuleWithoutPorts() {
+    api.createEgressPolicy("sbx-1", List.of(
+        new Posture.Rule(List.of("github.com", "api.github.com"), List.of(), null, null, null),
+        new Posture.Rule(List.of("pypi.org"), null, null, null, null)));
+
+    Ateapi.EgressPolicy policy = control.policies.getFirst().getEgressPolicy();
+    assertThat(policy.getRules(0).getTlsPassthrough().getPorts().getNumbersList()).containsExactly(443);
+    assertThat(policy.getRules(1).getTlsPassthrough().getPorts().getNumbersList()).containsExactly(443);
+  }
+
   @Test
   void createEgressPolicyTreatsAnExistingPolicyAsCreatedAndRethrowsOtherErrors() {
     control.failNext.add(Status.ALREADY_EXISTS);
