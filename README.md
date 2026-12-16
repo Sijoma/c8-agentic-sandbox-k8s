@@ -4,6 +4,8 @@
 | |_| |  __/ || (_) | | |  __/ |_) | (_) | |_\__ \
  \____|\___|\__\___/|_|  \___|_.__/ \___/ \__|___/
 
+![Cool Icon](icon.svg)
+
 # c8-agentic-sandbox-k8s
 
 A sandbox for the [Camunda](https://camunda.com) AI Agent on Kubernetes. The model writes code, Camunda runs it as a
