@@ -19,6 +19,9 @@ The connector's runtime jar (connector, `-runtime` classifier) bundles, relocate
 
 and their own dependencies under their licenses, kept in the jar's META-INF.
 
+docs/architecture.svg embeds a subset of the Virgil font (Your Own Font Foundry, from Excalidraw), SIL Open Font
+License, Version 1.1 (https://openfontlicense.org).
+
 The images built from images/ include third-party software under its own licenses. The two connectors runtime images
 (images/connectors-bundle, images/connectors-sandbox) are built on Camunda's images and are subject to Camunda's
 license terms; this repository does not publish them. Camunda 8 itself, installed by the kind scripts, is not covered by
