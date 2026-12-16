@@ -15,7 +15,7 @@
      - list_accessible_repos & read_github: read GitHub via Camunda's GitHub App.
   4. Post the AI Agent's responseText to the Slack thread.
   5. Event-Based Gateway waits for either the next Slack thread reply (resuming the same agent context and hibernated
-     sandbox in <1 s) or an inactivity timer (PT30M) -> terminate sandbox (if created).
+     sandbox in <1 s) or an inactivity timer (PT24H; a suspended sandbox is only a snapshot, and the sandbox controller's 7-day lifetime bounds it) -> terminate sandbox (if created).
 -->
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
   xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
@@ -248,11 +248,11 @@
 
     <bpmn:sequenceFlow id="f_wait_timer" sourceRef="gw_wait" targetRef="catch_idle_timer" />
 
-    <bpmn:intermediateCatchEvent id="catch_idle_timer" name="30 min idle">
+    <bpmn:intermediateCatchEvent id="catch_idle_timer" name="24 h idle">
       <bpmn:incoming>f_wait_timer</bpmn:incoming>
       <bpmn:outgoing>f_timer_gw</bpmn:outgoing>
       <bpmn:timerEventDefinition>
-        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT30M</bpmn:timeDuration>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT24H</bpmn:timeDuration>
       </bpmn:timerEventDefinition>
     </bpmn:intermediateCatchEvent>
 
