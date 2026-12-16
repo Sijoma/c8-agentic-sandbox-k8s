@@ -27,31 +27,65 @@ func TestRouteEnvelope(t *testing.T) {
 		}
 	})
 
-	t.Run("first app_mention inside an existing thread starts a session and deduplicates message event", func(t *testing.T) {
+	// The bridge keeps no session state: Camunda correlates by thread. Every mention goes to the mention webhook, also
+	// a second one in a thread, which Camunda routes to the thread's running session or starts a new one with.
+	t.Run("every app_mention goes to the mention webhook, also later ones in a thread", func(t *testing.T) {
 		r := newRouter(cfg)
+		for _, ts := range []string{"100.2", "100.4"} {
+			env := envelope{
+				Type:    "events_api",
+				Payload: json.RawMessage(`{"event":{"type":"app_mention","channel":"C1","user":"U1","ts":"` + ts + `","thread_ts":"100.1","text":"<@UBOT> fix it"}}`),
+			}
+			got, err := r.route(env)
+			if err != nil || got == nil || got.targetURL != cfg.mentionURL {
+				t.Fatalf("mention %s: got (%v, %v), want %s", ts, got, err, cfg.mentionURL)
+			}
+		}
+	})
+
+	t.Run("a thread reply goes to the reply webhook without an earlier mention seen by this bridge", func(t *testing.T) {
+		r := newRouter(cfg)
+		env := envelope{
+			Type:    "events_api",
+			Payload: json.RawMessage(`{"authorizations":[{"user_id":"UBOT"}],"event":{"type":"message","channel":"C1","user":"U1","ts":"100.3","thread_ts":"100.1","text":"follow up"}}`),
+		}
+		got, err := r.route(env)
+		if err != nil || got == nil || got.targetURL != cfg.replyURL {
+			t.Fatalf("got (%v, %v), want %s", got, err, cfg.replyURL)
+		}
+	})
+
+	// Slack sends a mention in a thread twice, as app_mention and as message; only the app_mention may reach Camunda,
+	// in either order, or the session would answer twice.
+	t.Run("the message event of a mention in a thread is ignored, before or after its app_mention", func(t *testing.T) {
+		r := newRouter(cfg)
+		msg := envelope{
+			Type:    "events_api",
+			Payload: json.RawMessage(`{"authorizations":[{"user_id":"UBOT"}],"event":{"type":"message","channel":"C1","user":"U1","ts":"100.2","thread_ts":"100.1","text":"<@UBOT> fix it"}}`),
+		}
+		if got, err := r.route(msg); err != nil || got != nil {
+			t.Fatalf("message event of a mention: got (%v, %v), want nil", got, err)
+		}
 		mention := envelope{
 			Type:    "events_api",
-			Payload: json.RawMessage(`{"event":{"type":"app_mention","channel":"C1","user":"U1","ts":"100.2","thread_ts":"100.1","text":"@camunda-tag fix it"}}`),
+			Payload: json.RawMessage(`{"authorizations":[{"user_id":"UBOT"}],"event":{"type":"app_mention","channel":"C1","user":"U1","ts":"100.2","thread_ts":"100.1","text":"<@UBOT> fix it"}}`),
 		}
-		got, err := r.route(mention)
-		if err != nil || got == nil || got.targetURL != cfg.mentionURL {
-			t.Fatalf("first mention in thread: got (%v, %v), want %s", got, err, cfg.mentionURL)
+		if got, err := r.route(mention); err != nil || got == nil || got.targetURL != cfg.mentionURL {
+			t.Fatalf("app_mention after its message event: got (%v, %v), want %s", got, err, cfg.mentionURL)
 		}
-		dupMsg := envelope{
+		if got, err := r.route(msg); err != nil || got != nil {
+			t.Fatalf("message event after its app_mention: got (%v, %v), want nil", got, err)
+		}
+	})
+
+	t.Run("a top-level message without a mention is ignored", func(t *testing.T) {
+		r := newRouter(cfg)
+		env := envelope{
 			Type:    "events_api",
-			Payload: json.RawMessage(`{"event":{"type":"message","channel":"C1","user":"U1","ts":"100.2","thread_ts":"100.1","text":"@camunda-tag fix it"}}`),
+			Payload: json.RawMessage(`{"event":{"type":"message","channel":"C1","user":"U1","ts":"100.5","text":"hello channel"}}`),
 		}
-		got, err = r.route(dupMsg)
-		if err != nil || got != nil {
-			t.Fatalf("duplicate message event should be ignored, got (%v, %v)", got, err)
-		}
-		reply := envelope{
-			Type:    "events_api",
-			Payload: json.RawMessage(`{"event":{"type":"message","channel":"C1","user":"U1","ts":"100.3","thread_ts":"100.1","text":"follow up"}}`),
-		}
-		got, err = r.route(reply)
-		if err != nil || got == nil || got.targetURL != cfg.replyURL {
-			t.Fatalf("follow-up reply: got (%v, %v), want %s", got, err, cfg.replyURL)
+		if got, err := r.route(env); err != nil || got != nil {
+			t.Fatalf("got (%v, %v), want nil", got, err)
 		}
 	})
 
