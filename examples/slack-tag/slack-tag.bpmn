@@ -33,6 +33,11 @@
   modeler:executionPlatform="Camunda Cloud"
   modeler:executionPlatformVersion="8.10.0">
 
+  <bpmn:message id="msg_slack_mention" name="slack-tag-mention">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=threadKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
   <bpmn:message id="msg_slack_reply" name="slack-tag-reply">
     <bpmn:extensionElements>
       <zeebe:subscription correlationKey="=threadKey" />
@@ -40,7 +45,9 @@
   </bpmn:message>
 
   <bpmn:process id="slack-tag-agent" name="Slack-tag AI Agent (Camunda AI Agent + Substrate + GitHub)" isExecutable="true">
-    <!-- 1. Trigger: Slack app_mention via Camunda Inbound Webhook -->
+    <!-- 1. Trigger: a Slack app_mention via Camunda Inbound Webhook, as a message correlated by thread: one session per
+         thread at a time. A mention in a thread whose session runs goes to that session (catch_mention); one in a thread
+         whose session has ended starts a new session, which reads the thread so far. -->
     <bpmn:startEvent id="start_mention" name="Slack @mention">
       <bpmn:extensionElements>
         <zeebe:properties>
@@ -50,10 +57,15 @@
           <zeebe:property name="inbound.shouldValidateHmac" value="disabled" />
           <zeebe:property name="inbound.verificationExpression" value="=if request.body.type = &quot;url_verification&quot; then {status: 200, body: {challenge: request.body.challenge}} else null" />
           <zeebe:property name="activationCondition" value="=request.body.event.type = &quot;app_mention&quot; and request.body.event.bot_id = null" />
-          <zeebe:property name="resultExpression" value="={channel: request.body.event.channel, threadTs: if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts, threadKey: request.body.event.channel + &quot;:&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), sessionId: replace(request.body.event.channel + &quot;-&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), &quot;\\.&quot;, &quot;-&quot;), requestKey: &quot;slack-tag-&quot; + replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), promptText: request.body.event.text, senderUser: request.body.event.user, sandboxHandle: null, agent: null, allowedChannels: [], allowedUsers: []}" />
+          <zeebe:property name="correlationRequired" value="required" />
+          <zeebe:property name="correlationKeyExpression" value="=request.body.event.channel + &quot;:&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts)" />
+          <zeebe:property name="messageIdExpression" value="=request.body.event.channel + &quot;:&quot; + request.body.event.ts" />
+          <zeebe:property name="messageTtl" value="PT1H" />
+          <zeebe:property name="resultExpression" value="={channel: request.body.event.channel, threadTs: if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts, threadKey: request.body.event.channel + &quot;:&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), sessionId: replace(request.body.event.channel + &quot;-&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), &quot;\\.&quot;, &quot;-&quot;), requestKey: &quot;slack-tag-&quot; + replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), promptText: request.body.event.text, senderUser: request.body.event.user, mentionTs: request.body.event.ts, sandboxHandle: null, agent: null, allowedChannels: [], allowedUsers: []}" />
         </zeebe:properties>
       </bpmn:extensionElements>
       <bpmn:outgoing>f_start_allowlist</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="med_start_mention" messageRef="msg_slack_mention" />
     </bpmn:startEvent>
 
     <bpmn:sequenceFlow id="f_start_allowlist" sourceRef="start_mention" targetRef="gw_allowlist" />
@@ -65,11 +77,45 @@
       <bpmn:outgoing>f_unauthorized</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <bpmn:sequenceFlow id="f_start_agent" name="Allowed" sourceRef="gw_allowlist" targetRef="agent">
+    <bpmn:sequenceFlow id="f_start_agent" name="Allowed" sourceRef="gw_allowlist" targetRef="gw_in_thread">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=(count(allowedChannels) = 0 or list contains(allowedChannels, channel)) and (count(allowedUsers) = 0 or list contains(allowedUsers, senderUser))</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
 
     <bpmn:sequenceFlow id="f_unauthorized" name="Denied" sourceRef="gw_allowlist" targetRef="end_unauthorized" />
+
+    <!-- 1c. A mention inside an existing thread: give the agent the thread so far (a new session has no memory of it) -->
+    <bpmn:exclusiveGateway id="gw_in_thread" name="Mention in an existing thread?" default="f_thread_new">
+      <bpmn:incoming>f_start_agent</bpmn:incoming>
+      <bpmn:outgoing>f_thread_existing</bpmn:outgoing>
+      <bpmn:outgoing>f_thread_new</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="f_thread_existing" name="Yes" sourceRef="gw_in_thread" targetRef="load_thread_history">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=threadTs != mentionTs</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="f_thread_new" name="No" sourceRef="gw_in_thread" targetRef="agent" />
+
+    <bpmn:serviceTask id="load_thread_history" name="Load the thread so far">
+      <bpmn:documentation>Slack conversations.replies (bot scopes channels:history, groups:history). If Slack refuses, the agent starts without the history.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="GET" target="method" />
+          <zeebe:input source="https://slack.com/api/conversations.replies" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, ts: threadTs, limit: &quot;50&quot;}" target="queryParameters" />
+          <zeebe:output source="=if threadHistory.body.ok = true and count(threadHistory.body.messages[item.ts != mentionTs]) &gt; 0 then &quot;Earlier messages in this Slack thread, oldest first:&#10;&quot; + string join(for m in threadHistory.body.messages[item.ts != mentionTs] return (if m.bot_id != null then &quot;@camunda-tag&quot; else &quot;&lt;@&quot; + string(m.user) + &quot;&gt;&quot;) + &quot;: &quot; + substring(if m.text != null then m.text else &quot;&quot;, 1, 1000), &quot;&#10;&quot;) + &quot;&#10;&#10;Current request: &quot; + promptText else promptText" target="promptText" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="threadHistory" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_thread_existing</bpmn:incoming>
+      <bpmn:outgoing>f_history_agent</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_history_agent" sourceRef="load_thread_history" targetRef="agent" />
 
     <bpmn:endEvent id="end_unauthorized" name="Ignored (not allowlisted)">
       <bpmn:incoming>f_unauthorized</bpmn:incoming>
@@ -115,8 +161,10 @@
         </zeebe:properties>
         <zeebe:agentDefinition agentType="aiAgentSubProcess" />
       </bpmn:extensionElements>
-      <bpmn:incoming>f_start_agent</bpmn:incoming>
+      <bpmn:incoming>f_thread_new</bpmn:incoming>
+      <bpmn:incoming>f_history_agent</bpmn:incoming>
       <bpmn:incoming>f_reply_loop</bpmn:incoming>
+      <bpmn:incoming>f_mention_loop</bpmn:incoming>
       <bpmn:outgoing>f_agent_reply</bpmn:outgoing>
 
       <!-- Tool 1: Run coding agent (pi) inside Substrate gVisor sandbox -->
@@ -223,7 +271,26 @@
       <bpmn:incoming>f_reply_wait</bpmn:incoming>
       <bpmn:outgoing>f_wait_reply</bpmn:outgoing>
       <bpmn:outgoing>f_wait_timer</bpmn:outgoing>
+      <bpmn:outgoing>f_wait_mention</bpmn:outgoing>
     </bpmn:eventBasedGateway>
+
+    <bpmn:sequenceFlow id="f_wait_mention" sourceRef="gw_wait" targetRef="catch_mention" />
+
+    <!-- A mention in this thread while the session runs: the start event's message, which does not start a second
+         session for the thread. Only the new request is taken, so the session keeps its sandbox and agent memory. -->
+    <bpmn:intermediateCatchEvent id="catch_mention" name="Mention in this thread">
+      <bpmn:extensionElements>
+        <zeebe:ioMapping>
+          <zeebe:output source="=promptText" target="promptText" />
+          <zeebe:output source="=senderUser" target="senderUser" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_wait_mention</bpmn:incoming>
+      <bpmn:outgoing>f_mention_loop</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="med_catch_mention" messageRef="msg_slack_mention" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:sequenceFlow id="f_mention_loop" sourceRef="catch_mention" targetRef="agent" />
 
     <bpmn:sequenceFlow id="f_wait_reply" sourceRef="gw_wait" targetRef="catch_slack_reply" />
 
@@ -325,79 +392,118 @@ Sandbox can never push directly</bpmn:text>
 
       <!-- Camunda AI Agent Ad-Hoc Subprocess (soft blue) with 2x2 tool grid -->
       <bpmndi:BPMNShape id="agent_di" bpmnElement="agent" isExpanded="true" bioc:stroke="#0d4372" bioc:fill="#f0f7ff" color:background-color="#f0f7ff" color:border-color="#0d4372">
-        <dc:Bounds x="270" y="100" width="420" height="300" />
+        <dc:Bounds x="530" y="100" width="420" height="300" />
       </bpmndi:BPMNShape>
 
       <!-- Top-left: Isolated gVisor sandbox (amber) -->
       <bpmndi:BPMNShape id="run_coding_agent_di" bpmnElement="run_coding_agent" bioc:stroke="#6b3c00" bioc:fill="#ffe0b2" color:background-color="#ffe0b2" color:border-color="#6b3c00">
-        <dc:Bounds x="305" y="150" width="155" height="80" />
+        <dc:Bounds x="565" y="150" width="155" height="80" />
       </bpmndi:BPMNShape>
 
       <!-- Top-right: GitHub Draft PR Call Activity (emerald) -->
       <bpmndi:BPMNShape id="open_draft_pr_di" bpmnElement="open_draft_pr" bioc:stroke="#205022" bioc:fill="#c8e6c9" color:background-color="#c8e6c9" color:border-color="#205022">
-        <dc:Bounds x="495" y="150" width="155" height="80" />
+        <dc:Bounds x="755" y="150" width="155" height="80" />
       </bpmndi:BPMNShape>
 
       <!-- Bottom-left: List Accessible Repos (emerald) -->
       <bpmndi:BPMNShape id="list_accessible_repos_di" bpmnElement="list_accessible_repos" bioc:stroke="#205022" bioc:fill="#e8f5e9" color:background-color="#e8f5e9" color:border-color="#205022">
-        <dc:Bounds x="305" y="275" width="155" height="80" />
+        <dc:Bounds x="565" y="275" width="155" height="80" />
       </bpmndi:BPMNShape>
 
       <!-- Bottom-right: Read GitHub API (emerald) -->
       <bpmndi:BPMNShape id="read_github_di" bpmnElement="read_github" bioc:stroke="#205022" bioc:fill="#e8f5e9" color:background-color="#e8f5e9" color:border-color="#205022">
-        <dc:Bounds x="495" y="275" width="155" height="80" />
+        <dc:Bounds x="755" y="275" width="155" height="80" />
       </bpmndi:BPMNShape>
 
       <!-- Security-boundary annotations -->
       <bpmndi:BPMNShape id="note_sandbox_di" bpmnElement="note_sandbox" bioc:stroke="#6b3c00" bioc:fill="#fff8e1" color:background-color="#fff8e1" color:border-color="#6b3c00">
-        <dc:Bounds x="270" y="435" width="210" height="45" />
+        <dc:Bounds x="530" y="435" width="210" height="45" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="note_github_di" bpmnElement="note_github" bioc:stroke="#205022" bioc:fill="#f1f8e9" color:background-color="#f1f8e9" color:border-color="#205022">
-        <dc:Bounds x="500" y="435" width="210" height="45" />
+        <dc:Bounds x="760" y="435" width="210" height="45" />
       </bpmndi:BPMNShape>
 
       <!-- Slack reply & conversation loop (purple) -->
       <bpmndi:BPMNShape id="post_slack_reply_di" bpmnElement="post_slack_reply" bioc:stroke="#5b176d" bioc:fill="#f3e5f5" color:background-color="#f3e5f5" color:border-color="#5b176d">
-        <dc:Bounds x="750" y="210" width="130" height="80" />
+        <dc:Bounds x="1010" y="210" width="130" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="gw_wait_di" bpmnElement="gw_wait" bioc:stroke="#455a64" bioc:fill="#eceff1" color:background-color="#eceff1" color:border-color="#455a64">
-        <dc:Bounds x="935" y="225" width="50" height="50" />
+        <dc:Bounds x="1195" y="225" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="catch_slack_reply_di" bpmnElement="catch_slack_reply" bioc:stroke="#5b176d" bioc:fill="#e1bee7" color:background-color="#e1bee7" color:border-color="#5b176d">
-        <dc:Bounds x="942" y="72" width="36" height="36" />
+        <dc:Bounds x="1202" y="72" width="36" height="36" />
       </bpmndi:BPMNShape>
 
       <!-- Idle cleanup (slate + amber terminate) -->
       <bpmndi:BPMNShape id="catch_idle_timer_di" bpmnElement="catch_idle_timer" bioc:stroke="#455a64" bioc:fill="#eceff1" color:background-color="#eceff1" color:border-color="#455a64">
-        <dc:Bounds x="1042" y="232" width="36" height="36" />
+        <dc:Bounds x="1302" y="232" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="gw_has_sandbox_di" bpmnElement="gw_has_sandbox" isMarkerVisible="true" bioc:stroke="#455a64" bioc:fill="#eceff1" color:background-color="#eceff1" color:border-color="#455a64">
-        <dc:Bounds x="1125" y="225" width="50" height="50" />
+        <dc:Bounds x="1385" y="225" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="terminate_sandbox_di" bpmnElement="terminate_sandbox" bioc:stroke="#6b3c00" bioc:fill="#ffe0b2" color:background-color="#ffe0b2" color:border-color="#6b3c00">
-        <dc:Bounds x="1230" y="210" width="130" height="80" />
+        <dc:Bounds x="1490" y="210" width="130" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="end_session_di" bpmnElement="end_session" bioc:stroke="#455a64" bioc:fill="#cfd8dc" color:background-color="#cfd8dc" color:border-color="#455a64">
-        <dc:Bounds x="1412" y="232" width="36" height="36" />
+        <dc:Bounds x="1672" y="232" width="36" height="36" />
       </bpmndi:BPMNShape>
 
       <!-- Sequence flows -->
       <bpmndi:BPMNEdge id="f_start_allowlist_di" bpmnElement="f_start_allowlist"><di:waypoint x="118" y="250" /><di:waypoint x="165" y="250" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_start_agent_di" bpmnElement="f_start_agent"><di:waypoint x="215" y="250" /><di:waypoint x="270" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_start_agent_di" bpmnElement="f_start_agent">
+        <di:waypoint x="215" y="250" />
+        <di:waypoint x="270" y="250" />
+      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_unauthorized_di" bpmnElement="f_unauthorized"><di:waypoint x="190" y="275" /><di:waypoint x="190" y="362" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_agent_reply_di" bpmnElement="f_agent_reply"><di:waypoint x="690" y="250" /><di:waypoint x="750" y="250" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_reply_wait_di" bpmnElement="f_reply_wait"><di:waypoint x="880" y="250" /><di:waypoint x="935" y="250" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_wait_reply_di" bpmnElement="f_wait_reply"><di:waypoint x="960" y="225" /><di:waypoint x="960" y="108" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_reply_loop_di" bpmnElement="f_reply_loop"><di:waypoint x="942" y="90" /><di:waypoint x="480" y="90" /><di:waypoint x="480" y="100" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_wait_timer_di" bpmnElement="f_wait_timer"><di:waypoint x="985" y="250" /><di:waypoint x="1042" y="250" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_timer_gw_di" bpmnElement="f_timer_gw"><di:waypoint x="1078" y="250" /><di:waypoint x="1125" y="250" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_do_terminate_di" bpmnElement="f_do_terminate"><di:waypoint x="1175" y="250" /><di:waypoint x="1230" y="250" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_no_sandbox_di" bpmnElement="f_no_sandbox"><di:waypoint x="1150" y="275" /><di:waypoint x="1150" y="340" /><di:waypoint x="1430" y="340" /><di:waypoint x="1430" y="268" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_end_di" bpmnElement="f_end"><di:waypoint x="1360" y="250" /><di:waypoint x="1412" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_agent_reply_di" bpmnElement="f_agent_reply"><di:waypoint x="950" y="250" /><di:waypoint x="1010" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_wait_di" bpmnElement="f_reply_wait"><di:waypoint x="1140" y="250" /><di:waypoint x="1195" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_reply_di" bpmnElement="f_wait_reply"><di:waypoint x="1220" y="225" /><di:waypoint x="1220" y="108" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_loop_di" bpmnElement="f_reply_loop"><di:waypoint x="1202" y="90" /><di:waypoint x="740" y="90" /><di:waypoint x="740" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_timer_di" bpmnElement="f_wait_timer"><di:waypoint x="1245" y="250" /><di:waypoint x="1302" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_timer_gw_di" bpmnElement="f_timer_gw"><di:waypoint x="1338" y="250" /><di:waypoint x="1385" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_do_terminate_di" bpmnElement="f_do_terminate"><di:waypoint x="1435" y="250" /><di:waypoint x="1490" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_no_sandbox_di" bpmnElement="f_no_sandbox"><di:waypoint x="1410" y="275" /><di:waypoint x="1410" y="340" /><di:waypoint x="1690" y="340" /><di:waypoint x="1690" y="268" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_end_di" bpmnElement="f_end"><di:waypoint x="1620" y="250" /><di:waypoint x="1672" y="250" /></bpmndi:BPMNEdge>
 
       <!-- Annotation associations (routed cleanly around lower tools) -->
-      <bpmndi:BPMNEdge id="assoc_sandbox_di" bpmnElement="assoc_sandbox"><di:waypoint x="305" y="190" /><di:waypoint x="285" y="190" /><di:waypoint x="285" y="435" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="assoc_github_di" bpmnElement="assoc_github"><di:waypoint x="650" y="190" /><di:waypoint x="670" y="190" /><di:waypoint x="670" y="435" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="assoc_sandbox_di" bpmnElement="assoc_sandbox"><di:waypoint x="565" y="190" /><di:waypoint x="545" y="190" /><di:waypoint x="545" y="435" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="assoc_github_di" bpmnElement="assoc_github"><di:waypoint x="910" y="190" /><di:waypoint x="930" y="190" /><di:waypoint x="930" y="435" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="gw_in_thread_di" bpmnElement="gw_in_thread" isMarkerVisible="true">
+        <dc:Bounds x="270" y="225" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="252" y="188" width="86" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="load_thread_history_di" bpmnElement="load_thread_history">
+        <dc:Bounds x="355" y="320" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="catch_mention_di" bpmnElement="catch_mention">
+        <dc:Bounds x="1202" y="372" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1246" y="377" width="76" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f_thread_new_di" bpmnElement="f_thread_new">
+        <di:waypoint x="320" y="250" />
+        <di:waypoint x="530" y="250" />
+        <bpmndi:BPMNLabel><dc:Bounds x="330" y="232" width="16" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_thread_existing_di" bpmnElement="f_thread_existing">
+        <di:waypoint x="295" y="275" />
+        <di:waypoint x="295" y="360" />
+        <di:waypoint x="355" y="360" />
+        <bpmndi:BPMNLabel><dc:Bounds x="301" y="300" width="19" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_history_agent_di" bpmnElement="f_history_agent">
+        <di:waypoint x="475" y="360" />
+        <di:waypoint x="530" y="360" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_mention_di" bpmnElement="f_wait_mention">
+        <di:waypoint x="1220" y="275" />
+        <di:waypoint x="1220" y="372" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_mention_loop_di" bpmnElement="f_mention_loop">
+        <di:waypoint x="1220" y="408" />
+        <di:waypoint x="1220" y="440" />
+        <di:waypoint x="740" y="440" />
+        <di:waypoint x="740" y="400" />
+      </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>

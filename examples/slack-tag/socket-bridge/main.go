@@ -41,7 +41,11 @@ type envelope struct {
 
 type eventWrapper struct {
 	EventID string `json:"event_id"`
-	Event   struct {
+	// The installation's bot user, to recognise a mention of it in a message event.
+	Authorizations []struct {
+		UserID string `json:"user_id"`
+	} `json:"authorizations"`
+	Event struct {
 		Type     string `json:"type"`
 		Channel  string `json:"channel"`
 		User     string `json:"user"`
@@ -75,18 +79,29 @@ type routeDecision struct {
 	body      []byte
 }
 
+// router forwards Slack events to the process's webhooks. It keeps no session state: the process correlates events
+// by thread, so a restart of the bridge changes nothing. seenMsg only drops Slack's redeliveries of one message.
 type router struct {
 	cfg     config
-	threads map[string]bool
 	seenMsg map[string]bool
 }
 
 func newRouter(cfg config) *router {
 	return &router{
 		cfg:     cfg,
-		threads: make(map[string]bool),
 		seenMsg: make(map[string]bool),
 	}
+}
+
+// mentionsBot tells whether a message names the app's bot user, so that its message event, which Slack sends besides
+// the app_mention, is not forwarded as a second reply.
+func (w eventWrapper) mentionsBot() bool {
+	for _, a := range w.Authorizations {
+		if a.UserID != "" && strings.Contains(w.Event.Text, "<@"+a.UserID+">") {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *router) route(env envelope) (*routeDecision, error) {
@@ -103,21 +118,13 @@ func (r *router) route(env envelope) (*routeDecision, error) {
 		if w.Event.TS != "" && r.seenMsg[msgKey] {
 			return nil, nil
 		}
-		threadTS := w.Event.ThreadTS
-		if threadTS == "" {
-			threadTS = w.Event.TS
-		}
-		threadKey := w.Event.Channel + ":" + threadTS
-
+		// Every mention starts or joins the thread's session; the process decides which.
 		if w.Event.Type == "app_mention" {
 			r.seenMsg[msgKey] = true
-			if !r.threads[threadKey] {
-				r.threads[threadKey] = true
-				return &routeDecision{targetURL: r.cfg.mentionURL, body: env.Payload}, nil
-			}
-			return &routeDecision{targetURL: r.cfg.replyURL, body: env.Payload}, nil
+			return &routeDecision{targetURL: r.cfg.mentionURL, body: env.Payload}, nil
 		}
-		if w.Event.Type == "message" && w.Event.ThreadTS != "" && r.threads[threadKey] {
+		// A reply in a thread reaches the thread's session if one runs; a mention of the bot comes as app_mention.
+		if w.Event.Type == "message" && w.Event.ThreadTS != "" && !w.mentionsBot() {
 			r.seenMsg[msgKey] = true
 			return &routeDecision{targetURL: r.cfg.replyURL, body: env.Payload}, nil
 		}
