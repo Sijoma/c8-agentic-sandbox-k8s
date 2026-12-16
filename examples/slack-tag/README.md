@@ -8,7 +8,8 @@ A Claude Tag-style Slack coding bot orchestrated by **Camunda 8.10's AI Agent Ad
 
 1. **One Slack thread = one Camunda process instance** (`threadKey = channel + ":" + thread_ts`). The thread stays
    open for replies for 24 hours after the agent's last answer; then the session ends and its sandbox is deleted. A new
-   `@mention` starts a new one.
+   `@mention` starts a new session with a fresh sandbox, also in a thread whose earlier session has ended: the sandbox's
+   request key comes from the mention, not the thread, because an ended sandbox stays `SANDBOX_GONE` under its key.
 2. **Hybrid Camunda AI Agent (`slack-tag.bpmn`):** Camunda's AI Agent (`io.camunda.agenticai:aiagent:subprocess:2`)
    orchestrates each thread turn with four first-class BPMN tools visible in Operate:
    - `run_coding_agent` — runs `pi` (`@mariozechner/pi-coding-agent`) inside an isolated `dev-pi-v1` gVisor Substrate
