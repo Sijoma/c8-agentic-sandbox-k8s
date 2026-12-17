@@ -33,6 +33,7 @@
   modeler:executionPlatform="Camunda Cloud"
   modeler:executionPlatformVersion="8.10.0">
 
+  <bpmn:error id="err_github_client" name="GitHub refused the request" errorCode="GITHUB_CLIENT_ERROR" />
   <bpmn:message id="msg_slack_mention" name="slack-tag-mention">
     <bpmn:extensionElements>
       <zeebe:subscription correlationKey="=threadKey" />
@@ -251,21 +252,43 @@
 
       <!-- Tool 4: Read-only GitHub REST API -->
       <bpmn:serviceTask id="read_github" name="read_github">
-        <bpmn:documentation>Performs a read-only GET request against the GitHub REST API (e.g. repos/OWNER/REPO/pulls, repos/OWNER/REPO/issues) using Camunda's GitHub App.</bpmn:documentation>
+        <bpmn:documentation>Performs a read-only GET request against the GitHub REST API using Camunda's GitHub App. Query parameters go into the path after a question mark. A search always takes its terms in the parameter q, e.g. search/code?q=TERMS+repo:OWNER/REPO or search/issues?q=TERMS+repo:OWNER/REPO. If GitHub refuses the request (HTTP 4xx), the tool returns GitHub's status and message instead of failing: correct the path and call it again.</bpmn:documentation>
         <bpmn:extensionElements>
           <zeebe:taskDefinition type="io.camunda:http-json:1" retries="2" />
           <zeebe:taskHeaders>
             <zeebe:header key="resultExpression" value="={toolCallResult: response.body}" />
+            <zeebe:header key="errorExpression" value="=if error.code != null and matches(error.code, &quot;^4[0-9][0-9]$&quot;) then bpmnError(&quot;GITHUB_CLIENT_ERROR&quot;, error.message, {githubError: {status: error.code, message: error.message, body: error.variables.response.body}}) else null" />
           </zeebe:taskHeaders>
           <zeebe:ioMapping>
             <zeebe:input source="GET" target="method" />
-            <zeebe:input source="=&quot;https://api.github.com/&quot; + fromAi(toolCall.path, &quot;GitHub REST API path without leading slash, e.g. repos/Sijoma/c8-agentic-sandbox-k8s/pulls&quot;)" target="url" />
+            <zeebe:input source="=&quot;https://api.github.com/&quot; + fromAi(toolCall.path, &quot;GitHub REST API path without leading slash, query parameters after a question mark, e.g. repos/OWNER/REPO/pulls?state=open, repos/OWNER/REPO/contents/PATH, or a search: search/code?q=TERMS+repo:OWNER/REPO (the search parameter is q)&quot;)" target="url" />
             <zeebe:input source="bearer" target="authentication.type" />
             <zeebe:input source="={&quot;camunda.function.type&quot;: &quot;createGithubAppInstallationToken&quot;, &quot;params&quot;: [&quot;{{secrets.GITHUB_APP_PRIVATE_KEY}}&quot;, &quot;{{secrets.GITHUB_APP_ID}}&quot;, &quot;{{secrets.GITHUB_APP_INSTALLATION_ID}}&quot;]}" target="authentication.token" />
             <zeebe:input source="={&quot;Accept&quot;: &quot;application/vnd.github+json&quot;, &quot;User-Agent&quot;: &quot;c8-slack-tag/1&quot;}" target="headers" />
           </zeebe:ioMapping>
         </bpmn:extensionElements>
       </bpmn:serviceTask>
+
+      <!-- A request GitHub refuses (4xx) goes back to the agent as the tool's result, so it can correct the call;
+           anything else (5xx, network) fails the job and is retried. -->
+      <bpmn:boundaryEvent id="read_github_refused" name="GitHub refused" attachedToRef="read_github">
+        <bpmn:extensionElements>
+          <zeebe:ioMapping>
+            <zeebe:output source="=githubError" target="githubError" />
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:outgoing>f_github_refused</bpmn:outgoing>
+        <bpmn:errorEventDefinition id="red_read_github_refused" errorRef="err_github_client" />
+      </bpmn:boundaryEvent>
+
+      <bpmn:sequenceFlow id="f_github_refused" sourceRef="read_github_refused" targetRef="return_github_error" />
+
+      <bpmn:scriptTask id="return_github_error" name="Return the error to the agent">
+        <bpmn:extensionElements>
+          <zeebe:script expression="={status: &quot;error&quot;, httpStatus: githubError.status, message: githubError.message, detail: githubError.body, hint: &quot;GitHub refused this request. Correct the path and call read_github again; a search needs q, e.g. search/code?q=TERMS+repo:OWNER/REPO.&quot;}" resultVariable="toolCallResult" />
+        </bpmn:extensionElements>
+        <bpmn:incoming>f_github_refused</bpmn:incoming>
+      </bpmn:scriptTask>
     </bpmn:adHocSubProcess>
 
     <bpmn:sequenceFlow id="f_agent_reply" sourceRef="agent" targetRef="post_slack_reply" />
@@ -453,7 +476,7 @@ Sandbox can never push directly</bpmn:text>
 
       <!-- Camunda AI Agent Ad-Hoc Subprocess (soft blue) with 2x2 tool grid -->
       <bpmndi:BPMNShape id="agent_di" bpmnElement="agent" isExpanded="true" bioc:stroke="#0d4372" bioc:fill="#f0f7ff" color:background-color="#f0f7ff" color:border-color="#0d4372">
-        <dc:Bounds x="670" y="100" width="420" height="300" />
+        <dc:Bounds x="670" y="100" width="420" height="390" />
       </bpmndi:BPMNShape>
 
       <!-- Top-left: Isolated gVisor sandbox (amber) -->
@@ -478,10 +501,10 @@ Sandbox can never push directly</bpmn:text>
 
       <!-- Security-boundary annotations -->
       <bpmndi:BPMNShape id="note_sandbox_di" bpmnElement="note_sandbox" bioc:stroke="#6b3c00" bioc:fill="#fff8e1" color:background-color="#fff8e1" color:border-color="#6b3c00">
-        <dc:Bounds x="670" y="435" width="210" height="45" />
+        <dc:Bounds x="670" y="525" width="210" height="45" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="note_github_di" bpmnElement="note_github" bioc:stroke="#205022" bioc:fill="#f1f8e9" color:background-color="#f1f8e9" color:border-color="#205022">
-        <dc:Bounds x="900" y="435" width="210" height="45" />
+        <dc:Bounds x="900" y="525" width="210" height="45" />
       </bpmndi:BPMNShape>
 
       <!-- Slack reply & conversation loop (purple) -->
@@ -543,8 +566,8 @@ Sandbox can never push directly</bpmn:text>
       </bpmndi:BPMNEdge>
 
       <!-- Annotation associations (routed cleanly around lower tools) -->
-      <bpmndi:BPMNEdge id="assoc_sandbox_di" bpmnElement="assoc_sandbox"><di:waypoint x="705" y="190" /><di:waypoint x="685" y="190" /><di:waypoint x="685" y="435" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="assoc_github_di" bpmnElement="assoc_github"><di:waypoint x="1050" y="190" /><di:waypoint x="1070" y="190" /><di:waypoint x="1070" y="435" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="assoc_sandbox_di" bpmnElement="assoc_sandbox"><di:waypoint x="705" y="190" /><di:waypoint x="685" y="190" /><di:waypoint x="685" y="525" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="assoc_github_di" bpmnElement="assoc_github"><di:waypoint x="1050" y="190" /><di:waypoint x="1070" y="190" /><di:waypoint x="1070" y="525" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNShape id="gw_in_thread_di" bpmnElement="gw_in_thread" isMarkerVisible="true">
         <dc:Bounds x="270" y="225" width="50" height="50" />
         <bpmndi:BPMNLabel><dc:Bounds x="252" y="188" width="86" height="27" /></bpmndi:BPMNLabel>
@@ -578,8 +601,8 @@ Sandbox can never push directly</bpmn:text>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_mention_loop_di" bpmnElement="f_mention_loop">
         <di:waypoint x="1500" y="408" />
-        <di:waypoint x="1500" y="440" />
-        <di:waypoint x="615" y="440" />
+        <di:waypoint x="1500" y="508" />
+        <di:waypoint x="615" y="508" />
         <di:waypoint x="615" y="290" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_processing_agent_di" bpmnElement="f_processing_agent">
@@ -603,6 +626,17 @@ Sandbox can never push directly</bpmn:text>
       <bpmndi:BPMNShape id="status_closed_di" bpmnElement="status_closed" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2">
         <dc:Bounds x="1940" y="210" width="110" height="80" />
       </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="read_github_refused_di" bpmnElement="read_github_refused">
+        <dc:Bounds x="954" y="337" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="996" y="372" width="70" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="return_github_error_di" bpmnElement="return_github_error">
+        <dc:Bounds x="895" y="400" width="155" height="70" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f_github_refused_di" bpmnElement="f_github_refused">
+        <di:waypoint x="972" y="373" />
+        <di:waypoint x="972" y="400" />
+      </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>
