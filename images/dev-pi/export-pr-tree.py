@@ -21,6 +21,7 @@ MAX_TOTAL_BYTES = 24_000  # Leave headroom under the 30,000-char sandbox protoco
 
 
 def run_git(repo_dir: Path, *args: str) -> bytes:
+    """Run a git command in *repo_dir* and return its stdout; raises on a non-zero exit."""
     proc = subprocess.run(
         ["git", "-C", str(repo_dir), *args],
         check=True,
@@ -64,6 +65,7 @@ def parse_diff_name_status_z(raw: bytes) -> list[tuple[str, str]]:
         status = parts[i].decode("utf-8", errors="replace")
         code = status[:1]
         if code in ("R", "C") and i + 2 < len(parts):
+            # Rename/copy emits status, new path then old path in -z output.
             old_path = parts[i + 1].decode("utf-8", errors="strict")
             new_path = parts[i + 2].decode("utf-8", errors="strict")
             entries.append(("D ", old_path))
@@ -142,7 +144,8 @@ def build_tree(repo_dir: Path, base_branch: str = "main") -> tuple[list[dict[str
     return tree, blobs, "\n".join(summary_lines)
 
 
-def export_pr_dict(req: dict) -> dict[str, object]:
+def export_pr_dict(req: dict[str, object]) -> dict[str, object]:
+    """Validate a PR request manifest and build the export payload for it."""
     required = ["repoDir", "owner", "repo", "baseBranch", "branchName", "commitMessage", "prTitle", "prBody"]
     missing = [k for k in required if not isinstance(req.get(k), str) or not req[k].strip()]
     if missing:
@@ -170,7 +173,12 @@ def export_pr(request_file: Path, consume: bool) -> dict[str, object]:
     if not request_file.exists():
         return {"hasPr": False}
 
-    req = json.loads(request_file.read_text(encoding="utf-8"))
+    try:
+        req = json.loads(request_file.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON in {request_file}: {exc}") from exc
+    if not isinstance(req, dict):
+        raise ValueError(f"invalid PR request in {request_file}: expected a JSON object")
     payload = export_pr_dict(req)
     if consume:
         request_file.unlink()

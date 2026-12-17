@@ -13,6 +13,8 @@ from pathlib import Path
 rng = random.Random(20261214)
 OUT = Path(__file__).with_name("bookings-2026h1.csv")
 
+Row = dict[str, str]
+
 COST_CENTERS = {"CC-100 Sales": 1.0, "CC-200 Marketing": 1.3, "CC-300 Engineering": 1.6, "CC-400 Operations": 1.1,
                 "CC-500 Admin": 0.6}
 VENDORS = {  # vendor: (category, typical amount, spread)
@@ -34,11 +36,13 @@ def workday(d: dt.date) -> dt.date:
     return d
 
 
-rows = []
+rows: list[Row] = []
 booking = 100000
 
 
-def add(date, vendor, category, cost_center, amount, method="SEPA transfer", text=None):
+def add(date: dt.date, vendor: str, category: str, cost_center: str, amount: float,
+        method: str = "SEPA transfer", text: str | None = None) -> None:
+    """Append one booking row with an auto-incremented booking id."""
     global booking
     booking += 1
     rows.append({"booking_id": f"B{booking}", "date": date.isoformat(), "vendor": vendor, "category": category,
