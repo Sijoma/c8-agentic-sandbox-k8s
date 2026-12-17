@@ -120,11 +120,11 @@
             <zeebe:input source="=fromAi(toolCall.command, &quot;The shell command to run, for example python3 analyse.py&quot;)" target="data.toolCall.command" />
             <zeebe:input source="=(for p in split(fromAi(toolCall.outputFiles, &quot;Comma-separated paths of charts to post in the thread after the command, for example out/by_month.png; empty for none&quot;), &quot;,&quot;) return trim(p))[item != &quot;&quot;]" target="data.toolCall.outputs" />
             <zeebe:input source="PT2M" target="data.toolCall.timeout" />
-            <zeebe:output source="=toolCallResult" target="toolCallResult" />
-            <zeebe:output source="=concatenate(charts, (if toolCallResult.result = null or toolCallResult.result.outputs = null then [] else toolCallResult.result.outputs[document != null].document))" target="charts" />
+            <zeebe:output source="=sandboxResult" target="toolCallResult" />
+            <zeebe:output source="=concatenate(charts, (if sandboxResult.result = null or sandboxResult.result.outputs = null then [] else sandboxResult.result.outputs[document != null].document))" target="charts" />
           </zeebe:ioMapping>
           <zeebe:taskHeaders>
-            <zeebe:header key="resultVariable" value="toolCallResult" />
+            <zeebe:header key="resultVariable" value="sandboxResult" />
             <zeebe:header key="retryBackoff" value="PT10S" />
           </zeebe:taskHeaders>
           <zeebe:properties>

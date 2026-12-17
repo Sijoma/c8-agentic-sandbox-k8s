@@ -294,7 +294,7 @@
       "group": "output",
       "type": "String",
       "optional": true,
-      "description": "Holds the whole result: {status, handle, result: {exitCode, output, outputs}, error}. An AI Agent tool needs toolCallResult.",
+      "description": "Holds the whole result: {status, handle, result: {exitCode, output, outputs}, error}. An AI Agent tool returns toolCallResult: name the result variable so, or, with output mappings of your own, give it another name and map it to toolCallResult.",
       "binding": {
         "type": "zeebe:taskHeader",
         "key": "resultVariable"
