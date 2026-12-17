@@ -48,8 +48,11 @@
           <zeebe:input source="PT1M" target="data.toolCall.timeout" />
         </zeebe:ioMapping>
         <zeebe:taskHeaders>
+          <zeebe:header key="elementTemplateVersion" value="2" />
+          <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.sandbox.substrate.v1" />
           <zeebe:header key="resultExpression" value="={sandboxHandle: handle, bookingsPreview: result.output}" />
           <zeebe:header key="retryBackoff" value="PT10S" />
+          <zeebe:header key="jobTimeout" value="PT6M" />
         </zeebe:taskHeaders>
         <zeebe:properties>
           <zeebe:property name="sandboxOperation" value="exec" />
@@ -124,8 +127,11 @@
             <zeebe:output source="=concatenate(charts, (if sandboxResult.result = null or sandboxResult.result.outputs = null then [] else sandboxResult.result.outputs[document != null].document))" target="charts" />
           </zeebe:ioMapping>
           <zeebe:taskHeaders>
+            <zeebe:header key="elementTemplateVersion" value="2" />
+            <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.sandbox.substrate.v1" />
             <zeebe:header key="resultVariable" value="sandboxResult" />
             <zeebe:header key="retryBackoff" value="PT10S" />
+            <zeebe:header key="jobTimeout" value="PT6M" />
           </zeebe:taskHeaders>
           <zeebe:properties>
             <zeebe:property name="sandboxOperation" value="exec" />
@@ -155,7 +161,7 @@
         </zeebe:ioMapping>
         <zeebe:taskHeaders>
           <zeebe:header key="resultExpression" value="={posted: {ok: response.body.ok, ts: response.body.ts, error: response.body.error}}" />
-          <zeebe:header key="errorExpression" value="=if error = null and response.body.ok = false then bpmnError(&quot;SLACK_REFUSED&quot;, response.body.error) else null" />
+          <zeebe:header key="errorExpression" value="=if posted.ok = false then bpmnError(&quot;SLACK_REFUSED&quot;, posted.error) else null" />
         </zeebe:taskHeaders>
       </bpmn:extensionElements>
       <bpmn:incoming>f4</bpmn:incoming>
@@ -261,7 +267,10 @@
           <zeebe:input source="=sandboxHandle" target="data.toolCall.handle" />
         </zeebe:ioMapping>
         <zeebe:taskHeaders>
+          <zeebe:header key="elementTemplateVersion" value="2" />
+          <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.sandbox.substrate.v1" />
           <zeebe:header key="retryBackoff" value="PT10S" />
+          <zeebe:header key="jobTimeout" value="PT6M" />
         </zeebe:taskHeaders>
         <zeebe:properties>
           <zeebe:property name="sandboxOperation" value="terminate" />

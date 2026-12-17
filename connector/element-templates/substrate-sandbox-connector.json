@@ -1,9 +1,9 @@
 {
   "$schema": "https://unpkg.com/@camunda/zeebe-element-templates-json-schema/resources/schema.json",
-  "name": "Agent Substrate Sandbox",
+  "name": "Run Code in an Agent Substrate Sandbox",
   "id": "io.camunda.connectors.agenticai.sandbox.substrate.v1",
   "version": 2,
-  "description": "Runs commands in an isolated sandbox on Agent Substrate, with files in and out, and ends it.",
+  "description": "Execute code in an isolated Agent Substrate sandbox that keeps its files between tasks, also while the process waits",
   "documentationRef": "https://github.com/Sijoma/c8-agentic-sandbox-k8s/blob/main/SPEC.md",
   "category": {
     "id": "connectors",
@@ -24,16 +24,24 @@
       "label": "Operation"
     },
     {
-      "id": "sandbox",
-      "label": "Sandbox"
+      "id": "codeExecution",
+      "label": "Code Execution"
     },
     {
-      "id": "command",
-      "label": "Command"
+      "id": "session",
+      "label": "Session Settings"
+    },
+    {
+      "id": "connector",
+      "label": "Connector"
     },
     {
       "id": "output",
       "label": "Output mapping"
+    },
+    {
+      "id": "error",
+      "label": "Error handling"
     },
     {
       "id": "retries",
@@ -55,10 +63,10 @@
       "group": "operation",
       "type": "Dropdown",
       "value": "exec",
-      "description": "Every task with the same sandbox key works in the same sandbox: its files stay between tasks, also while the process waits.",
+      "description": "Run code in the sandbox, or end it. The AI Agent tool option needs the AI Agent's sandbox protocol.",
       "choices": [
         {
-          "name": "Run a command",
+          "name": "Run code",
           "value": "exec"
         },
         {
@@ -66,7 +74,7 @@
           "value": "terminate"
         },
         {
-          "name": "AI Agent tool (needs the AI Agent's sandbox protocol)",
+          "name": "AI Agent tool (sandbox protocol)",
           "value": "tool"
         }
       ],
@@ -151,13 +159,92 @@
       }
     },
     {
+      "type": "Hidden",
+      "value": "terminate",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.operation"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "terminate"
+      }
+    },
+    {
+      "id": "command",
+      "label": "Command",
+      "group": "codeExecution",
+      "type": "Text",
+      "feel": "optional",
+      "optional": true,
+      "description": "The shell command to run in /workspace, for example python3 analyse.py. Inside an AI Agent sub-process, let the model write it: =fromAi(toolCall.command, \"The shell command to run\").",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.command"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
+      "id": "inputs",
+      "label": "Files into the sandbox",
+      "group": "codeExecution",
+      "type": "Text",
+      "feel": "required",
+      "optional": true,
+      "description": "Camunda documents to write before the command, as a list of {path, document}, for example =[{path: \"data/bookings.csv\", document: dataset}]. Up to 8 MiB each.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.inputs"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
+      "id": "outputs",
+      "label": "Files to retrieve",
+      "group": "codeExecution",
+      "type": "Text",
+      "feel": "required",
+      "optional": true,
+      "description": "Paths to read after the command, as a list, for example =[\"out/report.md\", \"out/chart.png\"]. Each comes back as a Camunda document in result.outputs. Up to 8 MiB each.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.outputs"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
+      "id": "timeout",
+      "label": "Command timeout",
+      "group": "codeExecution",
+      "type": "String",
+      "optional": true,
+      "description": "ISO 8601 duration for the command, for example PT2M. Defaults to PT1M, at most PT4M.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.timeout"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
       "id": "requestKey",
       "label": "Sandbox key",
-      "group": "sandbox",
+      "group": "session",
       "type": "String",
       "feel": "required",
       "value": "=requestKey",
-      "description": "Names the sandbox. The first command with a key creates the sandbox; later ones with the same key use it. One per process instance is typical, such as a variable set at the start.",
+      "description": "Names the sandbox. The first task with a key creates it; later tasks with the same key use it, with its files, also after the process waited. Typically one key per process instance, set at the start.",
       "binding": {
         "type": "zeebe:input",
         "name": "data.toolCall.requestKey"
@@ -171,111 +258,13 @@
       }
     },
     {
-      "id": "command",
-      "label": "Command",
-      "group": "command",
-      "type": "Text",
-      "feel": "optional",
-      "optional": true,
-      "description": "A shell command, run in /workspace, such as python3 analyse.py. Inside an AI Agent sub-process, let the model choose it: =fromAi(toolCall.command, \"The shell command to run\").",
-      "binding": {
-        "type": "zeebe:input",
-        "name": "data.toolCall.command"
-      },
-      "condition": {
-        "property": "operation",
-        "equals": "exec"
-      }
-    },
-    {
-      "id": "inputs",
-      "label": "Files into the sandbox",
-      "group": "command",
-      "type": "Text",
-      "feel": "required",
-      "optional": true,
-      "description": "Camunda documents to write before the command, as a list of {path, document}, such as =[{path: \"data/bookings.csv\", document: dataset}]. Up to 8 MiB each.",
-      "binding": {
-        "type": "zeebe:input",
-        "name": "data.toolCall.inputs"
-      },
-      "condition": {
-        "property": "operation",
-        "equals": "exec"
-      }
-    },
-    {
-      "id": "outputs",
-      "label": "Files out of the sandbox",
-      "group": "command",
-      "type": "Text",
-      "feel": "required",
-      "optional": true,
-      "description": "Paths to read after the command, as a list, such as =[\"out/report.md\", \"out/chart.png\"]. Each comes back as a Camunda document in result.outputs.",
-      "binding": {
-        "type": "zeebe:input",
-        "name": "data.toolCall.outputs"
-      },
-      "condition": {
-        "property": "operation",
-        "equals": "exec"
-      }
-    },
-    {
-      "id": "timeout",
-      "label": "Timeout",
-      "group": "command",
-      "type": "String",
-      "optional": true,
-      "description": "ISO 8601 duration for the command, such as PT2M. Default PT1M, at most PT4M.",
-      "binding": {
-        "type": "zeebe:input",
-        "name": "data.toolCall.timeout"
-      },
-      "condition": {
-        "property": "operation",
-        "equals": "exec"
-      }
-    },
-    {
-      "id": "posture",
-      "label": "Network posture",
-      "group": "command",
-      "type": "String",
-      "optional": true,
-      "description": "Where code in the sandbox may connect: the name of a posture the connector runtime defines. Empty: no network. A posture can put an API key into requests at the egress gateway; the sandbox never holds it.",
-      "binding": {
-        "type": "zeebe:input",
-        "name": "data.posture"
-      },
-      "condition": {
-        "property": "operation",
-        "oneOf": [
-          "exec",
-          "tool"
-        ]
-      }
-    },
-    {
-      "type": "Hidden",
-      "value": "terminate",
-      "binding": {
-        "type": "zeebe:input",
-        "name": "data.toolCall.operation"
-      },
-      "condition": {
-        "property": "operation",
-        "equals": "terminate"
-      }
-    },
-    {
       "id": "handle",
       "label": "Sandbox handle",
-      "group": "sandbox",
+      "group": "session",
       "type": "String",
       "feel": "required",
       "value": "=sandboxHandle",
-      "description": "The handle of the sandbox, from the result of a command in it (handle). A result expression such as ={sandboxHandle: handle} on that task keeps it.",
+      "description": "The sandbox to end: the handle from the result of a task in it. A result expression such as ={sandboxHandle: handle} on that task keeps it.",
       "binding": {
         "type": "zeebe:input",
         "name": "data.toolCall.handle"
@@ -289,12 +278,55 @@
       }
     },
     {
+      "id": "posture",
+      "label": "Network posture",
+      "group": "session",
+      "type": "String",
+      "optional": true,
+      "description": "Where code in the sandbox may connect: a posture the connector runtime defines. Empty: no network. A posture can add an API key to requests at the egress gateway; the sandbox never holds it.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.posture"
+      },
+      "condition": {
+        "property": "operation",
+        "oneOf": [
+          "exec",
+          "tool"
+        ]
+      }
+    },
+    {
+      "id": "version",
+      "label": "Version",
+      "group": "connector",
+      "type": "Hidden",
+      "value": "2",
+      "description": "Version of the element template",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "elementTemplateVersion"
+      }
+    },
+    {
+      "id": "id",
+      "label": "ID",
+      "group": "connector",
+      "type": "Hidden",
+      "value": "io.camunda.connectors.agenticai.sandbox.substrate.v1",
+      "description": "ID of the element template",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "elementTemplateId"
+      }
+    },
+    {
       "id": "resultVariable",
       "label": "Result variable",
       "group": "output",
       "type": "String",
       "optional": true,
-      "description": "Holds the whole result: {status, handle, result: {exitCode, output, outputs}, error}. An AI Agent tool returns toolCallResult: name the result variable so, or, with output mappings of your own, give it another name and map it to toolCallResult.",
+      "description": "Name of variable to store the response in: {status, handle, result: {exitCode, output, outputs, timedOut, truncated}, error}. An AI Agent tool returns toolCallResult: name it so, or, with output mappings of your own, give it another name and map it to toolCallResult.",
       "binding": {
         "type": "zeebe:taskHeader",
         "key": "resultVariable"
@@ -314,7 +346,7 @@
       "type": "Text",
       "feel": "required",
       "optional": true,
-      "description": "Picks what to keep, such as ={sandboxHandle: handle, preview: result.output}.",
+      "description": "Expression to map the response into process variables, for example ={sandboxHandle: handle, preview: result.output}.",
       "binding": {
         "type": "zeebe:taskHeader",
         "key": "resultExpression"
@@ -328,23 +360,53 @@
       }
     },
     {
+      "id": "errorExpression",
+      "label": "Error expression",
+      "group": "error",
+      "type": "Text",
+      "feel": "required",
+      "optional": true,
+      "description": "Expression to handle errors. A call the sandbox refuses returns status \"error\" with error {code, message}, so the AI Agent can correct it; to stop the process instead: =if response.status = \"error\" then bpmnError(\"SANDBOX_\" + response.error.code, response.error.message) else null. With a result expression, refer to its variables instead of response. A command that exits non-zero is no error: its exit code is in result.exitCode.",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "errorExpression"
+      }
+    },
+    {
       "id": "retryCount",
       "label": "Retries",
       "group": "retries",
       "type": "String",
       "value": "3",
-      "description": "Retries for transient failures, such as no worker with room.",
+      "description": "Number of retries, for transient failures such as no worker with room.",
       "binding": {
         "type": "zeebe:taskDefinition",
         "property": "retries"
       }
     },
     {
-      "type": "Hidden",
+      "id": "retryBackoff",
+      "label": "Retry backoff",
+      "group": "retries",
+      "type": "String",
       "value": "PT10S",
+      "description": "ISO-8601 duration to wait between retries",
       "binding": {
         "type": "zeebe:taskHeader",
         "key": "retryBackoff"
+      }
+    },
+    {
+      "id": "jobTimeout",
+      "label": "Job timeout",
+      "group": "retries",
+      "type": "String",
+      "value": "PT6M",
+      "optional": true,
+      "description": "ISO-8601 duration after which Zeebe considers this job timed out if not yet completed. At least PT6M: a command runs up to PT4M, after the sandbox is created or resumed.",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "jobTimeout"
       }
     }
   ]

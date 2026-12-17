@@ -23,8 +23,8 @@
           <zeebe:input source="={filename: file.metadata.fileName, length: string(file.metadata.size)}" target="body" />
         </zeebe:ioMapping>
         <zeebe:taskHeaders>
-          <zeebe:header key="resultExpression" value="={upload: {url: response.body.upload_url, id: response.body.file_id}}" />
-          <zeebe:header key="errorExpression" value="=if error = null and response.body.ok = false then bpmnError(&quot;SLACK_REFUSED&quot;, response.body.error) else null" />
+          <zeebe:header key="resultExpression" value="={upload: {ok: response.body.ok, error: response.body.error, url: response.body.upload_url, id: response.body.file_id}}" />
+          <zeebe:header key="errorExpression" value="=if upload.ok = false then bpmnError(&quot;SLACK_REFUSED&quot;, upload.error) else null" />
         </zeebe:taskHeaders>
       </bpmn:extensionElements>
       <bpmn:incoming>u1</bpmn:incoming>
@@ -56,7 +56,7 @@
           <zeebe:input source="={files: [{id: upload.id, title: file.metadata.fileName}], channel_id: channel, thread_ts: threadTs}" target="body" />
         </zeebe:ioMapping>
         <zeebe:taskHeaders>
-          <zeebe:header key="errorExpression" value="=if error = null and response.body.ok = false then bpmnError(&quot;SLACK_REFUSED&quot;, response.body.error) else null" />
+          <zeebe:header key="errorExpression" value="=if response.body.ok = false then bpmnError(&quot;SLACK_REFUSED&quot;, response.body.error) else null" />
         </zeebe:taskHeaders>
       </bpmn:extensionElements>
       <bpmn:incoming>u3</bpmn:incoming>

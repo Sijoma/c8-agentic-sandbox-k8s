@@ -394,12 +394,13 @@ timeout MUST be longer than `PT4M` plus file transfers; the template sets `PT6M`
 The terminate task after an AI Agent Sub-process needs "Include agent context" on, as the protocol states.
 
 Implemented in `connector/element-templates/substrate-sandbox-connector.json` (version 2; version 1 under `versioned/`),
-valid against the element template JSON schema. Version 2 is a form: an operation, the sandbox key (or, to end it, the
-handle), the command, files in and out, timeout, posture, and a result variable or expression. Inside an AI Agent
+valid against the element template JSON schema. Version 2 is a form laid out like Camunda's "Run Code with AWS Bedrock Code
+Interpreter": Operation, Code Execution (command, files in, files to retrieve, timeout), Session Settings (sandbox key
+or, to end it, handle; network posture), Output mapping, Error handling and Retries (with job timeout). Inside an AI Agent
 sub-process the command is `fromAi(...)`, which makes the task a tool of the agent. Version 1's "Standalone" mode takes
-any `toolCall` expression, which the M3a process uses for `exec` as well. An element
-template cannot set the job timeout: the connector runtime's job worker sets it, so the runtime that hosts this
-connector must use at least `PT6M`.
+any `toolCall` expression, which the M3a process uses for `exec` as well. Version 2 sets the job timeout as the task header
+`jobTimeout` (default `PT6M`, as Camunda's own templates do on 8.10); without it, the runtime's job worker default
+applies, which must then be at least `PT6M`.
 
 ## 7. Sandbox image and `sandboxd`
 
