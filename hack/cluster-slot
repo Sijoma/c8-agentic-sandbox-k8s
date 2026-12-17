@@ -23,8 +23,8 @@
 #   list                     the slots, their clusters and runtimes
 #   start --cluster ID [--process smoke|review]
 #                            smoke (default): the sandbox connector alone (examples/bpmn/m3a-substrate-sandbox.bpmn),
-#                            waits for the result; review: the bookings review of the demo runtime
-#                            (examples/bpmn/agent-review-demo.bpmn), started and left to the agent
+#                            waits for the result; review: the bookings review (examples/bpmn/agent-review-demo.bpmn)
+#                            on the demo or slack-tag runtime, started and left to the agent
 #   watch --cluster ID       the cluster's newest sandboxes and their state, every 3 seconds (Ctrl-C ends)
 # Options: --gateway NAMESPACE/SERVICE[:PORT] reaches the REST API through a port-forward instead of
 # CAMUNDA_REST_ADDRESS (start, and the slack-tag BPMNs); --images-tag TAG (this repository's images, default main);
@@ -376,8 +376,9 @@ start() {
   slot="$(slot_of "${cluster}")"
   [[ -n "${slot}" ]] || { printf 'error: cluster %s has no slot\n' "${cluster}" >&2; exit 1; }
   slot_runtime="$(kind_k get namespace "${slot}" -o jsonpath='{.metadata.labels.camunda\.io/sandbox-runtime}')"
-  [[ "${process}" == smoke || "${slot_runtime}" == demo ]] ||
-    { printf 'error: the review needs the demo runtime (attach --runtime demo)\n' >&2; exit 1; }
+  # The slack-tag runtime has the demo's job types and model key too; its template, dev-pi-v2, has pandas.
+  [[ "${process}" == smoke || "${slot_runtime}" == demo || "${slot_runtime}" == slack-tag ]] ||
+    { printf 'error: the review needs the demo or slack-tag runtime (attach --runtime demo)\n' >&2; exit 1; }
   api_init "${slot}"
   if [[ "${process}" == review ]]; then
     sed "s/type=\"io.camunda.agenticai:aiagent:subprocess:2\"/type=\"${agent_type}\"/" \
