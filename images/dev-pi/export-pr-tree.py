@@ -6,10 +6,14 @@ Otherwise inspects the git repository in repoDir, collects changed/added/deleted
 and prints a single JSON object to stdout for Camunda REST Connector tasks to push via
 GitHub's Git Data API without any write token ever entering the sandbox.
 
-Exit codes: 0 on success (hasPr true) and on the nothing-to-export path (hasPr false,
-no pending request or no changes); 2 on any error (bad request, missing base branch,
-payload size overflow, unexpected failure), with {"hasPr": false, "error": ...} printed
-to stdout so callers can distinguish "nothing to do" from "hard failure".
+A repository with no changes at all is a valid nothing-to-export outcome: it prints
+{"hasPr": false, "reason": ...} and exits 0, like the missing-request-file path.
+
+Exit codes: 0 on success (hasPr true) and on every nothing-to-export path (hasPr false:
+no pending request file, or no uncommitted or committed branch changes); 2 on any error
+(bad request, missing base branch, git failure, malformed JSON, payload size overflow,
+unexpected failure), with {"hasPr": false, "error": ...} printed to stdout so callers can
+distinguish "nothing to do" from "hard failure".
 """
 
 from __future__ import annotations
@@ -23,6 +27,14 @@ import sys
 from pathlib import Path
 
 MAX_TOTAL_BYTES = 24_000  # Leave headroom under the 30,000-char sandbox protocol stdout cap.
+
+
+class ExportError(Exception):
+    """Export failure reported as {"hasPr": false, "error": ...} with exit code 2."""
+
+
+class NothingToExport(Exception):
+    """The repository has no uncommitted or committed branch changes to export."""
 
 
 def run_git(repo_dir: Path, *args: str) -> bytes:
@@ -50,7 +62,8 @@ def parse_status_z(raw: bytes) -> list[tuple[str, str]]:
         if xy[0] in ("R", "C") or xy[1] in ("R", "C"):
             # Rename/copy emits new path then old path in -z output.
             old_path = parts[i + 1].decode("utf-8", errors="strict") if i + 1 < len(parts) else ""
-            if old_path:
+            if old_path and "R" in xy:
+                # Only a rename removes the source path; a copy keeps it.
                 entries.append(("D ", old_path))
             entries.append(("A ", path))
             i += 2
@@ -71,7 +84,9 @@ def parse_diff_name_status_z(raw: bytes) -> list[tuple[str, str]]:
         if code in ("R", "C") and i + 2 < len(parts):
             old_path = parts[i + 1].decode("utf-8", errors="strict")
             new_path = parts[i + 2].decode("utf-8", errors="strict")
-            entries.append(("D ", old_path))
+            if code == "R":
+                # Only a rename removes the source path; a copy keeps it.
+                entries.append(("D ", old_path))
             entries.append(("A ", new_path))
             i += 3
         elif i + 1 < len(parts):
@@ -97,7 +112,7 @@ def build_tree(repo_dir: Path, base_branch: str = "main") -> tuple[list[dict[str
             except subprocess.CalledProcessError:
                 continue
     if not entries:
-        raise ValueError("repository has no uncommitted or committed branch changes to export")
+        raise NothingToExport("no uncommitted or committed branch changes to export")
 
     tree: list[dict[str, object]] = []
     blobs: list[dict[str, str]] = []
@@ -158,7 +173,7 @@ def export_pr_dict(req: dict) -> dict[str, object]:
     repo_dir = Path(req["repoDir"]).resolve()
     tree, blobs, diff_summary = build_tree(repo_dir, req["baseBranch"].strip())
 
-    return {
+    payload = {
         "hasPr": True,
         "owner": req["owner"].strip(),
         "repo": req["repo"].strip(),
@@ -171,6 +186,12 @@ def export_pr_dict(req: dict) -> dict[str, object]:
         "tree": tree,
         "blobs": blobs,
     }
+    # Single size check per invocation, on the exact payload, before any printing
+    # and before export_pr may consume the request file.
+    error = check_total_size(payload)
+    if error:
+        raise ExportError(error)
+    return payload
 
 
 def export_pr(request_file: Path, consume: bool) -> dict[str, object]:
@@ -178,10 +199,9 @@ def export_pr(request_file: Path, consume: bool) -> dict[str, object]:
         return {"hasPr": False}
 
     req = json.loads(request_file.read_text(encoding="utf-8"))
+    # export_pr_dict runs the size check before returning, so an oversized
+    # payload raises before the request file is consumed below.
     payload = export_pr_dict(req)
-    error = check_total_size(payload)
-    if error:
-        raise ValueError(error)
     if consume:
         request_file.unlink()
     return payload
@@ -225,13 +245,11 @@ def main() -> int:
             )
         else:
             payload = export_pr(Path(args.request_file), consume=args.consume)
+    except NothingToExport as exc:
+        print(json.dumps({"hasPr": False, "reason": str(exc)}, separators=(",", ":")))
+        return 0
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"hasPr": False, "error": str(exc)}))
-        return 2
-
-    error = check_total_size(payload)
-    if error:
-        print(json.dumps({"hasPr": False, "error": error}))
         return 2
 
     print(json.dumps(payload, separators=(",", ":")))

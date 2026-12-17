@@ -98,6 +98,54 @@ class ExportPrTreeTest(unittest.TestCase):
             self.assertIn("M  keep.txt", out["diffSummary"])
             self.assertIn("D  delete-me.txt", out["diffSummary"])
 
+    def test_parse_status_z_rename_emits_delete_and_add(self) -> None:
+        entries = export_pr_tree.parse_status_z(b"R  new.txt\0old.txt\0")
+        self.assertEqual(entries, [("D ", "old.txt"), ("A ", "new.txt")])
+
+    def test_parse_status_z_copy_emits_add_only(self) -> None:
+        entries = export_pr_tree.parse_status_z(b"C  copy.txt\0original.txt\0")
+        self.assertEqual(entries, [("A ", "copy.txt")])
+
+    def test_parse_diff_name_status_z_rename_emits_delete_and_add(self) -> None:
+        entries = export_pr_tree.parse_diff_name_status_z(b"R100\0old.txt\0new.txt\0")
+        self.assertEqual(entries, [("D ", "old.txt"), ("A ", "new.txt")])
+
+    def test_parse_diff_name_status_z_copy_emits_add_only(self) -> None:
+        entries = export_pr_tree.parse_diff_name_status_z(b"C100\0original.txt\0copy.txt\0")
+        self.assertEqual(entries, [("A ", "copy.txt")])
+
+    def test_clean_repo_no_changes_exits_zero_with_has_pr_false(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)  # clean worktree, HEAD == main, no diff vs base
+
+            req_file = root / "pr-request.json"
+            req_file.write_text(
+                json.dumps(
+                    {
+                        "repoDir": str(repo),
+                        "owner": "acme",
+                        "repo": "demo",
+                        "baseBranch": "main",
+                        "branchName": "bot/noop",
+                        "commitMessage": "noop",
+                        "prTitle": "noop",
+                        "prBody": "Body",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            code, out = run_export(req_file)
+            self.assertEqual(code, 0, msg=f"unexpected exit: {out}")
+            self.assertFalse(out["hasPr"])
+            self.assertIn("reason", out)
+            self.assertNotIn("error", out)
+            # Nothing to export must not consume the request file.
+            self.assertTrue(req_file.exists())
+
     def test_exports_binary_file_as_base64_blob(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
