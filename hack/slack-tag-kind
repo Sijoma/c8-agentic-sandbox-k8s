@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy the camunda-tag Slack coding agent example (examples/slack-tag/) on kind:
 # 1. Builds and pushes images/dev-pi/Dockerfile to the local kind registry (or uses --image).
-# 2. Creates/updates the dev-pi-v1 ActorTemplate in atespace c8-poc.
+# 2. Creates/updates the dev-pi-v2 ActorTemplate in atespace c8-poc.
 # 3. Merges examples/slack-tag/posture-pi-github-ro.json into CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES
 #    on deploy/camunda-connectors and waits for rollout.
 # 4. Deploys slack-tag.bpmn, export-and-publish-pr.bpmn, and publish-github-pr.bpmn to Camunda 8.10.
@@ -44,19 +44,19 @@ kind_k -n camunda get deploy camunda-connectors >/dev/null 2>&1 ||
 kind_k -n c8-sandbox-credentials get secret openrouter >/dev/null 2>&1 ||
   printf 'warning: Secret c8-sandbox-credentials/openrouter not found yet; atenet-egress needs it for OpenRouter calls\n' >&2
 
-printf '== 2. Preparing dev-pi-v1 image and ActorTemplate\n'
+printf '== 2. Preparing dev-pi-v2 image and ActorTemplate\n'
 if [[ -z "${DEV_PI_IMAGE}" ]]; then
   DEV_PI_IMAGE="$(push_image images/dev-pi/Dockerfile sandbox-dev-pi)"
 fi
 printf '   image: %s\n' "${DEV_PI_IMAGE}"
 
 tmp_tpl="$(mktemp)"
-sed "s|\${SANDBOX_IMAGE}|${DEV_PI_IMAGE}|g" "${root}/deploy/templates/dev-pi-v1.yaml" >"${tmp_tpl}"
-if kind_ate get actor-template dev-pi-v1 -a c8-poc >/dev/null 2>&1; then
-  kind_ate delete actor-template dev-pi-v1 -a c8-poc >/dev/null
+sed "s|\${SANDBOX_IMAGE}|${DEV_PI_IMAGE}|g" "${root}/deploy/templates/dev-pi-v2.yaml" >"${tmp_tpl}"
+if kind_ate get actor-template dev-pi-v2 -a c8-poc >/dev/null 2>&1; then
+  kind_ate delete actor-template dev-pi-v2 -a c8-poc >/dev/null
 fi
 kind_ate create actor-template -f "${tmp_tpl}" >/dev/null
-printf '   registered ActorTemplate dev-pi-v1 in atespace c8-poc\n'
+printf '   registered ActorTemplate dev-pi-v2 in atespace c8-poc\n'
 
 printf '== 3. Merging pi-github-ro posture into camunda-connectors\n'
 current_postures="$(kind_k -n camunda get deploy camunda-connectors -o json |

@@ -18,7 +18,7 @@ A Claude Tag-style Slack coding bot orchestrated by **Camunda 8.10's AI Agent Ad
    A status Slack cannot show is recorded as `slackStatus` and changes nothing else.
 2. **Hybrid Camunda AI Agent (`slack-tag.bpmn`):** Camunda's AI Agent (`io.camunda.agenticai:aiagent:subprocess:2`)
    orchestrates each thread turn with four first-class BPMN tools visible in Operate:
-   - `run_coding_agent` — runs `pi` (`@mariozechner/pi-coding-agent`) inside an isolated `dev-pi-v1` gVisor Substrate
+   - `run_coding_agent` — runs `pi` (`@mariozechner/pi-coding-agent`) inside an isolated `dev-pi-v2` gVisor Substrate
      sandbox (`git`, `rg`, `fd`, `jq`, Python 3.12 with `pandas`/`matplotlib`/`pytest`, Node.js, Go). Sessions and
      `/workspace` persist across Substrate's 30 s idle snapshot/hibernate cycle and resume in under a second on reply.
      `atenet-egress` injects the OpenRouter key (`pi-github-ro` posture); the sandbox never holds real credentials.
@@ -66,4 +66,4 @@ directly to Camunda) and locally on `kind` (using the `socket-bridge` forwarder)
 
 Skip `socket-bridge`: disable Socket Mode in your Slack App, point Slack's Events API Request URL at your Camunda
 Connectors ingress endpoints (`/inbound/slack-tag-mention`, `/inbound/slack-tag-reply`), and raise `memoryBytes` in
-`deploy/templates/dev-pi-v1.yaml` to `2147483648` (2 GiB).
+`deploy/templates/dev-pi-v2.yaml` to `2147483648` (2 GiB).

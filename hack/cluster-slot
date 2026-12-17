@@ -238,8 +238,8 @@ attach() {
   case "${runtime}" in
     sandbox) template=py312-data-v3 image_name=sandbox-py312-data runtime_image="${camunda_connectors}" ;;
     demo) template=py312-data-v3 image_name=sandbox-py312-data runtime_image="${camunda_connectors_bundle}" ;;
-    # dev-pi-v1 is sized for kind; a coding agent needs 2 GiB on a cloud cluster.
-    slack-tag) template=dev-pi-v1 image_name=sandbox-dev-pi runtime_image="${camunda_connectors_bundle}" memory=2147483648 ;;
+    # dev-pi-v2 is sized for kind; a coding agent needs 2 GiB on a cloud cluster.
+    slack-tag) template=dev-pi-v2 image_name=sandbox-dev-pi runtime_image="${camunda_connectors_bundle}" memory=2147483648 ;;
   esac
   say "Template ${template}"
   if ! kind_ate get actor-template "${template}" -a "${slot}" >/dev/null 2>&1; then
