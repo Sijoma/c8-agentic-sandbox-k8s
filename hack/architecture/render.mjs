@@ -59,7 +59,7 @@ for (const e of els.filter((x) => x.type === 'text')) {
 
 const font = readFileSync(fontFile).toString('base64');
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
-<!-- Generated from architecture.excalidraw (hand-drawn with roughjs, MIT; Virgil font, OFL-1.1, subset). Edit the .excalidraw file. -->
+<!-- Generated from the .excalidraw file of the same name (hand-drawn with roughjs, MIT; Virgil font, OFL-1.1, subset). Edit the .excalidraw file. -->
 <defs><style>@font-face { font-family: "Virgil"; src: url(data:font/woff2;base64,${font}) format("woff2"); }</style></defs>
 <rect width="100%" height="100%" fill="${scene.appState?.viewBackgroundColor || '#ffffff'}"/>
 ${out.join('\n')}

@@ -4,87 +4,11 @@
 Edit the layout here and run hack/render-architecture, which writes the .excalidraw scene and its SVG for the README.
 The .excalidraw file also opens on excalidraw.com; changes made there are lost on the next run of this script.
 """
-import json
-import random
 import sys
 
-random.seed(7)
-elements = []
-FONT = 1  # Virgil, Excalidraw's hand-drawn font
+from excalidraw import arrow, base, box, reset, text, write, zone
 
-
-def eid(prefix):
-    return f"{prefix}-{len(elements)}"
-
-
-def base(kind, x, y, w, h, **kw):
-    e = {
-        "id": kw.pop("id", eid(kind)), "type": kind, "x": x, "y": y, "width": w, "height": h, "angle": 0,
-        "strokeColor": kw.pop("stroke", "#1e1e1e"), "backgroundColor": kw.pop("fill", "transparent"),
-        "fillStyle": kw.pop("fillStyle", "solid"), "strokeWidth": kw.pop("strokeWidth", 2),
-        "strokeStyle": kw.pop("strokeStyle", "solid"), "roughness": 1, "opacity": 100, "groupIds": [],
-        "frameId": None, "roundness": kw.pop("roundness", {"type": 3}), "seed": random.randint(1, 2**31),
-        "version": 1, "versionNonce": random.randint(1, 2**31), "isDeleted": False, "boundElements": [],
-        "updated": 1, "link": None, "locked": False,
-    }
-    e.update(kw)
-    elements.append(e)
-    return e
-
-
-def text(x, y, s, size=18, color="#1e1e1e", align="left", container=None, w=None):
-    lines = s.split("\n")
-    width = w if w is not None else max(len(line) for line in lines) * size * 0.56
-    height = len(lines) * size * 1.25
-    t = base("text", x, y, width, height, stroke=color, roundness=None, text=s, originalText=s, fontSize=size,
-             fontFamily=FONT, textAlign=align, verticalAlign="middle" if container else "top",
-             containerId=container["id"] if container else None, baseline=int(size * 0.9), lineHeight=1.25)
-    if container:
-        container["boundElements"].append({"type": "text", "id": t["id"]})
-    return t
-
-
-def box(x, y, w, h, label, fill="#ffffff", stroke="#1e1e1e", size=17, dashed=False):
-    r = base("rectangle", x, y, w, h, fill=fill, stroke=stroke, strokeStyle="dashed" if dashed else "solid")
-    lines = label.split("\n")
-    th = len(lines) * size * 1.25
-    text(x + 8, y + (h - th) / 2, label, size=size, align="center", container=r, w=w - 16)
-    return r
-
-
-def zone(x, y, w, h, title, fill, stroke):
-    base("rectangle", x, y, w, h, fill=fill, stroke=stroke, strokeStyle="dashed", strokeWidth=2, roundness={"type": 3})
-    text(x + 16, y + 12, title, size=22, color=stroke)
-
-
-def side(r, where):
-    """The middle of one side of a rectangle."""
-    x, y, w, h = r["x"], r["y"], r["width"], r["height"]
-    return {"l": (x, y + h / 2), "r": (x + w, y + h / 2), "t": (x + w / 2, y), "b": (x + w / 2, y + h)}[where]
-
-
-def arrow(a, sa, b, sb, label=None, via=None, color="#1e1e1e", dashed=False, both=False, lx=0, ly=-22):
-    (x1, y1), (x2, y2) = side(a, sa), side(b, sb)
-    pts = [(x1, y1)] + (via or []) + [(x2, y2)]
-    rel = [[px - x1, py - y1] for px, py in pts]
-    xs, ys = [p[0] for p in rel], [p[1] for p in rel]
-    ar = base("arrow", x1, y1, max(xs) - min(xs), max(ys) - min(ys), stroke=color, roundness={"type": 2},
-              strokeStyle="dashed" if dashed else "solid", points=rel, lastCommittedPoint=None,
-              startBinding={"elementId": a["id"], "focus": 0, "gap": 4},
-              endBinding={"elementId": b["id"], "focus": 0, "gap": 4},
-              startArrowhead="arrow" if both else None, endArrowhead="arrow")
-    a["boundElements"].append({"type": "arrow", "id": ar["id"]})
-    b["boundElements"].append({"type": "arrow", "id": ar["id"]})
-    if label:
-        mx, my = pts[len(pts) // 2 - 1] if len(pts) > 2 else ((x1 + x2) / 2, (y1 + y2) / 2)
-        if len(pts) > 2:
-            nx, ny = pts[len(pts) // 2]
-            mx, my = (mx + nx) / 2, (my + ny) / 2
-        lines = label.split("\n")
-        tw = max(len(line) for line in lines) * 15 * 0.56
-        text(mx - tw / 2 + lx, my + ly, label, size=15, color=color, align="center", w=tw)
-    return ar
-
+reset(7)
 
 CAMUNDA, SUBSTRATE, OUT = "#e8590c", "#1971c2", "#495057"
 text(40, 30, "Sandbox for the Camunda AI Agent on Agent Substrate", size=30)
@@ -141,6 +65,4 @@ arrow(hooks, "t", conn, "b", color=CAMUNDA, dashed=True)
 arrow(conn, "l", gh, "r", via=[(40, 505), (40, 790), (1596, 790), (1596, 475)], color=CAMUNDA, dashed=True)
 text(560, 796, "draft PRs through the GitHub App; its key stays in Camunda, a sandbox cannot push", size=15, color=CAMUNDA)
 
-scene = {"type": "excalidraw", "version": 2, "source": "https://excalidraw.com", "elements": elements,
-         "appState": {"viewBackgroundColor": "#ffffff", "gridSize": None}, "files": {}}
-json.dump(scene, open(sys.argv[1], "w"), indent=1)
+write(sys.argv[1])
