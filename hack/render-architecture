@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerates the diagrams of the README: docs/<name>.excalidraw from hack/architecture/<name>.py, and docs/<name>.svg
-# from it, in Excalidraw's hand-drawn style (roughjs) with the Virgil font embedded. Diagrams: architecture, isolation.
+# from it, in Excalidraw's hand-drawn style (roughjs) with Excalidraw's Nunito font embedded. Diagrams: architecture, isolation.
 # Needs python3, node and npm; installs the packages of hack/architecture/package.json into a temporary directory.
 #
 # Usage: hack/render-architecture
@@ -12,10 +12,10 @@ trap 'rm -rf "${work}"' EXIT
 
 cp "${root}/hack/architecture/package.json" "${root}/hack/architecture/render.mjs" "${root}/hack/architecture/subset-font.mjs" "${work}/"
 (cd "${work}" && npm install --silent --no-audit --no-fund >/dev/null)
-# Virgil ships with Excalidraw's packages, under the SIL Open Font License 1.1.
-virgil="${work}/node_modules/@excalidraw/utils/dist/prod/assets/Virgil.ttf"
+# Nunito ships with Excalidraw's packages, under the SIL Open Font License 1.1.
+font="${work}/node_modules/@excalidraw/utils/dist/prod/assets/Nunito ExtraLight Medium.ttf"
 for name in architecture isolation; do
   (cd "${root}/hack/architecture" && python3 "${name}.py" "${root}/docs/${name}.excalidraw")
-  node "${work}/subset-font.mjs" "${root}/docs/${name}.excalidraw" "${virgil}" "${work}/${name}.woff2" >/dev/null
+  node "${work}/subset-font.mjs" "${root}/docs/${name}.excalidraw" "${font}" "${work}/${name}.woff2" >/dev/null
   (cd "${work}" && node render.mjs "${root}/docs/${name}.excalidraw" "${work}/${name}.woff2" "${root}/docs/${name}.svg")
 done

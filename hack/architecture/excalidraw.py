@@ -2,7 +2,7 @@
 import json
 import random
 
-FONT = 1  # Virgil, Excalidraw's hand-drawn font
+FONT = 6  # Nunito, Excalidraw's "Normal" font: plain and readable; the shapes stay hand-drawn
 elements = []
 
 

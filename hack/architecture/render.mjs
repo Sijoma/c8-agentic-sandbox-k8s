@@ -1,6 +1,6 @@
 // Renders an .excalidraw scene to a standalone SVG in Excalidraw's hand-drawn style: roughjs (which Excalidraw draws
-// with) for shapes, and the Virgil font, subset and embedded, so that the SVG looks the same on GitHub, where an
-// image cannot load fonts. Usage: node render-excalidraw.mjs SCENE FONT_WOFF2 OUT_SVG
+// with) for shapes, and the scene's font, subset and embedded, so that the SVG looks the same on GitHub, where an
+// image cannot load fonts. Usage: node render.mjs SCENE FONT_WOFF2 OUT_SVG
 import rough from 'roughjs/bundled/rough.cjs.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -8,6 +8,9 @@ const [sceneFile, fontFile, outFile] = process.argv.slice(2);
 const scene = JSON.parse(readFileSync(sceneFile, 'utf8'));
 const els = scene.elements.filter((e) => !e.isDeleted);
 const gen = rough.generator();
+// Excalidraw's font families; the scene uses one, embedded from FONT_WOFF2.
+const FAMILIES = { 1: 'Virgil', 2: 'Helvetica', 3: 'Cascadia', 5: 'Excalifont', 6: 'Nunito', 8: 'Comic Shanns' };
+const family = FAMILIES[els.find((e) => e.type === 'text')?.fontFamily] || 'Nunito';
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -53,14 +56,14 @@ for (const e of els.filter((x) => x.type === 'text')) {
   const anchor = e.textAlign === 'center' ? 'middle' : e.textAlign === 'right' ? 'end' : 'start';
   const x = e.x + ox + (anchor === 'middle' ? e.width / 2 : anchor === 'end' ? e.width : 0);
   const y0 = e.y + oy + e.fontSize;
-  out.push(`<text font-family="Virgil" font-size="${e.fontSize}" fill="${e.strokeColor}" text-anchor="${anchor}">` +
+  out.push(`<text font-family="${family}" font-size="${e.fontSize}" fill="${e.strokeColor}" text-anchor="${anchor}">` +
     lines.map((l, i) => `<tspan x="${x}" y="${y0 + i * lh}">${esc(l)}</tspan>`).join('') + '</text>');
 }
 
 const font = readFileSync(fontFile).toString('base64');
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
-<!-- Generated from the .excalidraw file of the same name (hand-drawn with roughjs, MIT; Virgil font, OFL-1.1, subset). Edit the .excalidraw file. -->
-<defs><style>@font-face { font-family: "Virgil"; src: url(data:font/woff2;base64,${font}) format("woff2"); }</style></defs>
+<!-- Generated from the .excalidraw file of the same name (shapes drawn with roughjs, MIT; ${family} font, OFL-1.1, subset). Edit the .excalidraw file. -->
+<defs><style>@font-face { font-family: "${family}"; src: url(data:font/woff2;base64,${font}) format("woff2"); }</style></defs>
 <rect width="100%" height="100%" fill="${scene.appState?.viewBackgroundColor || '#ffffff'}"/>
 ${out.join('\n')}
 </svg>

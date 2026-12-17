@@ -1,5 +1,5 @@
-// Subsets the Virgil font (Excalidraw's hand-drawn font, SIL OFL 1.1) to the characters of a scene, as WOFF2.
-// Usage: node subset-font.mjs SCENE VIRGIL_TTF OUT_WOFF2
+// Subsets a font of Excalidraw's (SIL OFL 1.1) to the characters of a scene, as WOFF2.
+// Usage: node subset-font.mjs SCENE FONT_TTF OUT_WOFF2
 import subsetFont from 'subset-font';
 import { readFileSync, writeFileSync } from 'node:fs';
 const scene = JSON.parse(readFileSync(process.argv[2], 'utf8'));
