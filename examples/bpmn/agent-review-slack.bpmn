@@ -1,0 +1,405 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Bookings review in Slack: the agent of agent-review-demo.bpmn analyses a bookings file in a Substrate sandbox, and a
+  person reviews its report in a Slack channel instead of Tasklist. The report is posted with an Approve button, its
+  files (the charts) go into the message's thread, and a reply in the thread is a follow-up request: the agent works on
+  in the same sandbox, suspended while the review waits, and posts the new report in the thread. Approval ends the
+  sandbox; so do seven days without one.
+
+  It runs beside examples/slack-tag on a slack-tag runtime and receives that example's events: its socket bridge sends
+  thread replies (message slack-tag-reply) and button clicks (slack-tag-pr-decision), correlated by channel:thread.
+  Start variables: dataset (a Camunda document reference to a CSV), userPrompt, requestKey, reviewChannel (a channel ID
+  the Slack app is a member of), allowedUsers (optional Slack user IDs who may approve or ask; empty: anyone in the
+  channel). Secrets: OPENROUTER_API_KEY, SLACK_BOT_TOKEN (scopes chat:write, files:write, reactions:write).
+-->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:bioc="http://bpmn.io/schema/bpmn/biocolor/1.0"
+  xmlns:color="http://www.omg.org/spec/BPMN/non-normative/color/1.0" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+  xmlns:modeler="http://camunda.org/schema/modeler/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  id="agent-review-slack-definitions" targetNamespace="http://bpmn.io/schema/bpmn" exporter="hand-written"
+  exporterVersion="1" modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.10.0">
+  <bpmn:message id="msg_reply" name="slack-tag-reply">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=threadKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="msg_click" name="slack-tag-pr-decision">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=threadKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:error id="err_upload" name="Slack upload failed" errorCode="SLACK_UPLOAD_FAILED" />
+  <bpmn:process id="agent-review-slack" name="Bookings review with an agent, reviewed in Slack" isExecutable="true">
+    <bpmn:startEvent id="start" name="Bookings file in">
+      <bpmn:extensionElements>
+        <zeebe:ioMapping>
+          <!-- Process-scope variables that the tool's output mappings update. -->
+          <zeebe:output source="=null" target="sandboxHandle" />
+          <zeebe:output source="=false" target="datasetStaged" />
+          <zeebe:output source="=[]" target="reportDocuments" />
+          <zeebe:output source="=null" target="followUpUserPrompt" />
+          <zeebe:output source="=null" target="reviewThreadTs" />
+          <zeebe:output source="=null" target="reviewMessageTs" />
+          <zeebe:output source="=null" target="threadKey" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="loop" />
+    <bpmn:exclusiveGateway id="loop">
+      <bpmn:incoming>f1</bpmn:incoming>
+      <bpmn:incoming>f_reply_loop</bpmn:incoming>
+      <bpmn:outgoing>f2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="f2" sourceRef="loop" targetRef="agent" />
+
+    <bpmn:adHocSubProcess id="agent" name="Analyst agent" zeebe:modelerTemplate="io.camunda.connectors.agenticai.ai-agent-subprocess.v2" zeebe:modelerTemplateVersion="1">
+      <bpmn:documentation>Analyses the bookings with code in a sandbox and reports its findings.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <!-- The model gets the paths of returned files, not the documents: the AI Agent would send a PNG as image input,
+             which this model does not take. The documents reach the process in reportDocuments. -->
+        <zeebe:adHoc outputCollection="toolCallResults" outputElement="={&#10;  id: toolCall._meta.id,&#10;  name: toolCall._meta.name,&#10;  content: if toolCallResult.result = null or toolCallResult.result.outputs = null then toolCallResult&#10;    else context put(toolCallResult, &#34;result&#34;, context put(toolCallResult.result, &#34;outputs&#34;,&#10;      for o in toolCallResult.result.outputs return {path: o.path, handedToReviewer: o.document != null, error: o.error})),&#10;  completedAt: now()&#10;}" />
+        <zeebe:taskDefinition type="io.camunda.agenticai:aiagent:subprocess:2" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="openai" target="provider.type" />
+          <zeebe:input source="completions" target="provider.openai.api.type" />
+          <zeebe:input source="custom" target="provider.openai.backend.type" />
+          <zeebe:input source="https://eu.openrouter.ai/api/v1" target="provider.openai.backend.custom.endpoint" />
+          <zeebe:input source="apiKey" target="provider.openai.backend.custom.authentication.type" />
+          <zeebe:input source="{{secrets.OPENROUTER_API_KEY}}" target="provider.openai.backend.custom.authentication.apiKey" />
+          <zeebe:input source="openai/gpt-oss-120b" target="provider.openai.model.model" />
+          <zeebe:input source="modelDefault" target="provider.openai.api.completions.effort" />
+          <zeebe:input source="=&#34;You are an analyst for the finance team. You work only by running code: your one tool, run_command, runs a shell command in an isolated Linux sandbox with Python 3.12, pandas and matplotlib. The sandbox has no network. The company's bookings are in data/bookings.csv (columns booking_id, date, vendor, category, cost_center, amount_eur, payment_method, description). Files you write stay in the sandbox between calls, also after a reviewer answers, so save your scripts and intermediate results and reuse them. Write a script to a file with a heredoc, then run it; print only what matters. To hand files to the reviewer, write them under out/ (a report as Markdown, charts as PNG) and name them in the outputFiles parameter of the same call; they are attached to the process. Never invent numbers: every number in your answer must come from code you ran. Answer in short Markdown: the findings with amounts, then the files you produced. Your final answer is posted in Slack as Markdown: keep it under 6,000 characters, with short tables.&#34;" target="data.systemPrompt.prompt" />
+          <zeebe:input source="=if followUpUserPrompt != null and followUpUserPrompt != &#34;&#34; then followUpUserPrompt else userPrompt" target="data.userPrompt.prompt" />
+          <zeebe:input source="=[]" target="data.userPrompt.documents" />
+          <zeebe:input source="=agent.context" target="agentContext" />
+          <zeebe:input source="in-process" target="data.memory.storage.type" />
+          <zeebe:input source="=60" target="data.memory.contextWindowSize" />
+          <zeebe:input source="=20" target="data.limits.maxModelCalls" />
+          <zeebe:input source="WAIT_FOR_TOOL_CALL_RESULTS" target="data.events.behavior" />
+          <zeebe:input source="text" target="data.response.format.type" />
+          <zeebe:input source="=false" target="data.response.format.parseJson" />
+          <zeebe:input source="=false" target="data.response.includeAssistantMessage" />
+          <zeebe:input source="=true" target="data.response.includeAgentContext" />
+          <zeebe:input target="agent" />
+          <zeebe:output source="=agent" target="agent" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="elementTemplateVersion" value="1" />
+          <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.ai-agent-subprocess.v2" />
+          <zeebe:header key="retryBackoff" value="PT5S" />
+        </zeebe:taskHeaders>
+        <zeebe:properties>
+          <zeebe:property name="io.camunda.agenticai.toolContainer" value="true" />
+        </zeebe:properties>
+        <zeebe:agentDefinition agentType="aiAgentSubProcess" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>f2</bpmn:incoming>
+      <bpmn:outgoing>f3</bpmn:outgoing>
+
+      <bpmn:serviceTask id="run_command" name="Run code on the bookings in the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+        <bpmn:documentation>Runs a shell command in the sandbox and returns its exit code and output (the last 30,000 characters). Files persist between calls. Files named in outputFiles are returned as documents for the reviewer.</bpmn:documentation>
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
+          <zeebe:ioMapping>
+            <!-- The dataset goes in with the first call only; later calls, also after the review, find it in the sandbox. -->
+            <zeebe:input source="={operation: &#34;exec&#34;, requestKey: requestKey, timeout: &#34;PT2M&#34;, command: fromAi(toolCall.command, &#34;The shell command to run, for example python3 analyse.py&#34;), inputs: if datasetStaged then [] else [{path: &#34;data/bookings.csv&#34;, document: dataset}], outputs: (for p in split(fromAi(toolCall.outputFiles, &#34;Comma-separated paths of files to hand to the reviewer after the command, for example out/report.md,out/by_month.png; empty for none&#34;), &#34;,&#34;) return trim(p))[item != &#34;&#34;]}" target="data.toolCall" />
+            <zeebe:output source="=toolCallResult" target="toolCallResult" />
+            <zeebe:output source="=if toolCallResult.handle = null then sandboxHandle else toolCallResult.handle" target="sandboxHandle" />
+            <zeebe:output source="=datasetStaged or toolCallResult.status = &#34;ok&#34;" target="datasetStaged" />
+            <zeebe:output source="=concatenate(reportDocuments, (if toolCallResult.result = null or toolCallResult.result.outputs = null then [] else toolCallResult.result.outputs[document != null].document))" target="reportDocuments" />
+          </zeebe:ioMapping>
+          <zeebe:taskHeaders>
+            <zeebe:header key="resultVariable" value="toolCallResult" />
+            <zeebe:header key="retryBackoff" value="PT10S" />
+          </zeebe:taskHeaders>
+          <zeebe:properties>
+            <zeebe:property name="sandboxMode" value="standalone" />
+          </zeebe:properties>
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+    </bpmn:adHocSubProcess>
+    <bpmn:sequenceFlow id="f3" sourceRef="agent" targetRef="post_report" />
+
+    <bpmn:serviceTask id="post_report" name="Post the report in Slack">
+      <bpmn:documentation>The first report starts a thread in reviewChannel; later reports go into it. A Slack refusal (for example not_in_channel) is an incident, so the review does not wait for nothing.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.postMessage" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json; charset=utf-8&quot;}" target="headers" />
+          <zeebe:input source="=if reviewThreadTs = null then {channel: reviewChannel, text: &quot;Bookings review&quot;, blocks: [{type: &quot;markdown&quot;, text: (if agent.responseText = null then &quot;The agent gave no report.&quot; else if string length(agent.responseText) &gt; 11000 then substring(agent.responseText, 1, 11000) + &quot;\n\n(cut at 11,000 characters)&quot; else agent.responseText)}, {type: &quot;context&quot;, elements: [{type: &quot;mrkdwn&quot;, text: &quot;Reply in this thread to ask the analyst for changes, or approve the analysis.&quot;}]}, {type: &quot;actions&quot;, elements: [{type: &quot;button&quot;, action_id: &quot;pr_approve&quot;, style: &quot;primary&quot;, text: {type: &quot;plain_text&quot;, text: &quot;Approve the analysis&quot;}, value: &quot;approve|review&quot;}]}]} else context put({channel: reviewChannel, text: &quot;Bookings review&quot;, blocks: [{type: &quot;markdown&quot;, text: (if agent.responseText = null then &quot;The agent gave no report.&quot; else if string length(agent.responseText) &gt; 11000 then substring(agent.responseText, 1, 11000) + &quot;\n\n(cut at 11,000 characters)&quot; else agent.responseText)}, {type: &quot;context&quot;, elements: [{type: &quot;mrkdwn&quot;, text: &quot;Reply in this thread to ask the analyst for changes, or approve the analysis.&quot;}]}, {type: &quot;actions&quot;, elements: [{type: &quot;button&quot;, action_id: &quot;pr_approve&quot;, style: &quot;primary&quot;, text: {type: &quot;plain_text&quot;, text: &quot;Approve the analysis&quot;}, value: &quot;approve|review&quot;}]}]}, &quot;thread_ts&quot;, reviewThreadTs)" target="body" />
+          <zeebe:output source="=if reviewThreadTs != null then reviewThreadTs else reportPost.ts" target="reviewThreadTs" />
+          <zeebe:output source="=reviewChannel + &quot;:&quot; + reviewThreadTs" target="threadKey" />
+          <zeebe:output source="=reportPost.ts" target="reviewMessageTs" />
+          <zeebe:output source="=reportDocuments" target="filesToPost" />
+          <zeebe:output source="=[]" target="reportDocuments" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultExpression" value="={reportPost: {ok: response.body.ok, ts: response.body.ts, error: response.body.error}}" />
+          <zeebe:header key="errorExpression" value="=if error = null and response.body.ok = false then bpmnError(&quot;SLACK_POST_FAILED&quot;, response.body.error) else null" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f3</bpmn:incoming>
+      <bpmn:outgoing>f4</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f4" sourceRef="post_report" targetRef="post_files" />
+
+    <bpmn:subProcess id="post_files" name="Post the agent's files in the thread">
+      <bpmn:documentation>Each file the agent handed over this round (a chart, the report as Markdown): Slack's external upload, then shared in the review thread. A failed upload leaves the review going; the report is already posted.</bpmn:documentation>
+      <bpmn:incoming>f4</bpmn:incoming>
+      <bpmn:outgoing>f5</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="true">
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="=filesToPost" inputElement="file" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+      <bpmn:startEvent id="u_start"><bpmn:outgoing>u1</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:sequenceFlow id="u1" sourceRef="u_start" targetRef="get_upload_url" />
+      <bpmn:serviceTask id="get_upload_url" name="Slack: get an upload URL">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="POST" target="method" />
+            <zeebe:input source="https://slack.com/api/files.getUploadURLExternal" target="url" />
+            <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/x-www-form-urlencoded&quot;}" target="headers" />
+            <zeebe:input source="={filename: file.metadata.fileName, length: string(file.metadata.size)}" target="body" />
+          </zeebe:ioMapping>
+          <zeebe:taskHeaders>
+            <zeebe:header key="resultExpression" value="={upload: {url: response.body.upload_url, id: response.body.file_id}}" />
+            <zeebe:header key="errorExpression" value="=if error = null and response.body.ok = false then bpmnError(&quot;SLACK_UPLOAD_FAILED&quot;, response.body.error) else null" />
+          </zeebe:taskHeaders>
+        </bpmn:extensionElements>
+        <bpmn:incoming>u1</bpmn:incoming>
+        <bpmn:outgoing>u2</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:serviceTask id="upload_file" name="Send the file">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="POST" target="method" />
+            <zeebe:input source="=upload.url" target="url" />
+            <zeebe:input source="={&quot;Content-Type&quot;: &quot;multipart/form-data&quot;}" target="headers" />
+            <zeebe:input source="={file: file}" target="body" />
+          </zeebe:ioMapping>
+          <zeebe:taskHeaders>
+            <zeebe:header key="errorExpression" value="=if error != null then bpmnError(&quot;SLACK_UPLOAD_FAILED&quot;, if error.message != null then error.message else &quot;upload failed&quot;) else null" />
+          </zeebe:taskHeaders>
+        </bpmn:extensionElements>
+        <bpmn:incoming>u2</bpmn:incoming>
+        <bpmn:outgoing>u3</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:serviceTask id="complete_upload" name="Slack: share it in the thread">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+          <zeebe:ioMapping>
+            <zeebe:input source="POST" target="method" />
+            <zeebe:input source="https://slack.com/api/files.completeUploadExternal" target="url" />
+            <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json; charset=utf-8&quot;}" target="headers" />
+            <zeebe:input source="={files: [{id: upload.id, title: file.metadata.fileName}], channel_id: reviewChannel, thread_ts: reviewThreadTs}" target="body" />
+          </zeebe:ioMapping>
+          <zeebe:taskHeaders>
+            <zeebe:header key="errorExpression" value="=if error = null and response.body.ok = false then bpmnError(&quot;SLACK_UPLOAD_FAILED&quot;, response.body.error) else null" />
+          </zeebe:taskHeaders>
+        </bpmn:extensionElements>
+        <bpmn:incoming>u3</bpmn:incoming>
+        <bpmn:outgoing>u4</bpmn:outgoing>
+      </bpmn:serviceTask>
+      <bpmn:sequenceFlow id="u2" sourceRef="get_upload_url" targetRef="upload_file" />
+      <bpmn:sequenceFlow id="u3" sourceRef="upload_file" targetRef="complete_upload" />
+      <bpmn:sequenceFlow id="u4" sourceRef="complete_upload" targetRef="u_end" />
+      <bpmn:endEvent id="u_end"><bpmn:incoming>u4</bpmn:incoming></bpmn:endEvent>
+    </bpmn:subProcess>
+
+    <bpmn:boundaryEvent id="upload_failed" name="Upload failed" attachedToRef="post_files">
+      <bpmn:outgoing>f_upload_failed</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="upload_failed_def" errorRef="err_upload" />
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="f5" sourceRef="post_files" targetRef="wait" />
+    <bpmn:sequenceFlow id="f_upload_failed" sourceRef="upload_failed" targetRef="wait" />
+
+    <bpmn:eventBasedGateway id="wait" name="Wait for the review">
+      <bpmn:incoming>f5</bpmn:incoming>
+      <bpmn:incoming>f_upload_failed</bpmn:incoming>
+      <bpmn:incoming>f_reply_ignored</bpmn:incoming>
+      <bpmn:incoming>f_click_ignored</bpmn:incoming>
+      <bpmn:outgoing>f_w_reply</bpmn:outgoing>
+      <bpmn:outgoing>f_w_click</bpmn:outgoing>
+      <bpmn:outgoing>f_w_timeout</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:sequenceFlow id="f_w_reply" sourceRef="wait" targetRef="reply" />
+
+    <!-- Slack events arrive through examples/slack-tag's webhooks, as the messages that process publishes. -->
+    <bpmn:intermediateCatchEvent id="reply" name="Reply in the thread">
+      <bpmn:extensionElements>
+        <zeebe:ioMapping>
+          <zeebe:output source="=promptText" target="replyText" />
+          <zeebe:output source="=senderUser" target="replyUser" />
+          <zeebe:output source="=turnTs" target="replyTs" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_w_reply</bpmn:incoming>
+      <bpmn:outgoing>f_reply_gw</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="reply_def" messageRef="msg_reply" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="f_reply_gw" sourceRef="reply" targetRef="reply_allowed" />
+
+    <bpmn:exclusiveGateway id="reply_allowed" name="From a reviewer?" default="f_reply_ignored">
+      <bpmn:incoming>f_reply_gw</bpmn:incoming>
+      <bpmn:outgoing>f_reply_ok</bpmn:outgoing>
+      <bpmn:outgoing>f_reply_ignored</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="f_reply_ok" name="yes" sourceRef="reply_allowed" targetRef="ack_reply">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=(allowedUsers = null or count(allowedUsers) = 0 or list contains(allowedUsers, replyUser))</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_reply_ignored" name="no" sourceRef="reply_allowed" targetRef="wait" />
+
+    <bpmn:serviceTask id="ack_reply" name="React to the reply">
+      <bpmn:documentation>Shows the reviewer that the agent took the request; the reply becomes the agent's next request.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/reactions.add" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json; charset=utf-8&quot;}" target="headers" />
+          <zeebe:input source="={channel: reviewChannel, timestamp: replyTs, name: &quot;eyes&quot;}" target="body" />
+          <zeebe:output source="=replyText" target="followUpUserPrompt" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_reply_ok</bpmn:incoming>
+      <bpmn:outgoing>f_reply_loop</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_reply_loop" name="follow-up" sourceRef="ack_reply" targetRef="loop" />
+    <bpmn:sequenceFlow id="f_w_click" sourceRef="wait" targetRef="click" />
+
+    <bpmn:intermediateCatchEvent id="click" name="Approve clicked">
+      <bpmn:extensionElements>
+        <zeebe:ioMapping>
+          <zeebe:output source="=prDecision" target="decision" />
+          <zeebe:output source="=decisionUser" target="decisionUser" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_w_click</bpmn:incoming>
+      <bpmn:outgoing>f_click_gw</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="click_def" messageRef="msg_click" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="f_click_gw" sourceRef="click" targetRef="decide" />
+
+    <bpmn:exclusiveGateway id="decide" name="Approved by a reviewer?" default="f_click_ignored">
+      <bpmn:incoming>f_click_gw</bpmn:incoming>
+      <bpmn:outgoing>f_done</bpmn:outgoing>
+      <bpmn:outgoing>f_click_ignored</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="f_done" name="yes" sourceRef="decide" targetRef="mark_approved">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=decision = "approve|review" and (allowedUsers = null or count(allowedUsers) = 0 or list contains(allowedUsers, decisionUser))</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_click_ignored" name="no" sourceRef="decide" targetRef="wait" />
+
+    <bpmn:serviceTask id="mark_approved" name="Mark the report approved">
+      <bpmn:documentation>Replaces the Approve button of the latest report with who approved it.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.update" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json; charset=utf-8&quot;}" target="headers" />
+          <zeebe:input source="={channel: reviewChannel, ts: reviewMessageTs, text: &quot;Bookings review, approved&quot;, blocks: [{type: &quot;markdown&quot;, text: (if agent.responseText = null then &quot;The agent gave no report.&quot; else if string length(agent.responseText) &gt; 11000 then substring(agent.responseText, 1, 11000) + &quot;\n\n(cut at 11,000 characters)&quot; else agent.responseText)}, {type: &quot;context&quot;, elements: [{type: &quot;mrkdwn&quot;, text: &quot;Approved by &lt;@&quot; + decisionUser + &quot;&gt;. The sandbox is ended.&quot;}]}]}" target="body" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_done</bpmn:incoming>
+      <bpmn:outgoing>f_approved_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_approved_end" sourceRef="mark_approved" targetRef="terminate" />
+    <bpmn:sequenceFlow id="f_w_timeout" sourceRef="wait" targetRef="timeout" />
+
+    <bpmn:intermediateCatchEvent id="timeout" name="7 days without a review">
+      <bpmn:incoming>f_w_timeout</bpmn:incoming>
+      <bpmn:outgoing>f_timeout_end</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="timeout_def">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">P7D</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="f_timeout_end" sourceRef="timeout" targetRef="terminate" />
+
+    <bpmn:serviceTask id="terminate" name="End the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="={operation: &#34;terminate&#34;, handle: sandboxHandle}" target="data.toolCall" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultVariable" value="terminated" />
+          <zeebe:header key="retryBackoff" value="PT10S" />
+        </zeebe:taskHeaders>
+        <zeebe:properties>
+          <zeebe:property name="sandboxMode" value="standalone" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_approved_end</bpmn:incoming>
+      <bpmn:incoming>f_timeout_end</bpmn:incoming>
+      <bpmn:outgoing>f_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_end" sourceRef="terminate" targetRef="end" />
+    <bpmn:endEvent id="end" name="Sandbox ended">
+      <bpmn:incoming>f_end</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:textAnnotation id="sandbox_note"><bpmn:text>Sandbox on Agent Substrate: isolated, no network. Keeps the data and scripts, suspended, while the review waits in Slack</bpmn:text></bpmn:textAnnotation>
+    <bpmn:association id="sandbox_note_link" sourceRef="run_command" targetRef="sandbox_note" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="agent-review-slack">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start"><dc:Bounds x="152" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="loop_di" bpmnElement="loop" isMarkerVisible="true"><dc:Bounds x="235" y="195" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="agent_di" bpmnElement="agent" isExpanded="true"><dc:Bounds x="330" y="100" width="340" height="240" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="run_command_di" bpmnElement="run_command" bioc:stroke="#5b21b6" bioc:fill="#ede9fe" color:background-color="#ede9fe" color:border-color="#5b21b6"><dc:Bounds x="440" y="180" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="post_report_di" bpmnElement="post_report" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2"><dc:Bounds x="720" y="180" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="post_files_di" bpmnElement="post_files" isExpanded="true"><dc:Bounds x="880" y="120" width="560" height="200" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="u_start_di" bpmnElement="u_start"><dc:Bounds x="902" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="get_upload_url_di" bpmnElement="get_upload_url" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2"><dc:Bounds x="970" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="upload_file_di" bpmnElement="upload_file" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2"><dc:Bounds x="1110" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="complete_upload_di" bpmnElement="complete_upload" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2"><dc:Bounds x="1250" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="u_end_di" bpmnElement="u_end"><dc:Bounds x="1382" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="upload_failed_di" bpmnElement="upload_failed"><dc:Bounds x="1142" y="302" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="wait_di" bpmnElement="wait"><dc:Bounds x="1500" y="195" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reply_di" bpmnElement="reply"><dc:Bounds x="1602" y="82" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reply_allowed_di" bpmnElement="reply_allowed" isMarkerVisible="true"><dc:Bounds x="1680" y="75" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ack_reply_di" bpmnElement="ack_reply" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2"><dc:Bounds x="1780" y="60" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="click_di" bpmnElement="click"><dc:Bounds x="1602" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="decide_di" bpmnElement="decide" isMarkerVisible="true"><dc:Bounds x="1680" y="195" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="mark_approved_di" bpmnElement="mark_approved" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2"><dc:Bounds x="1780" y="180" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="timeout_di" bpmnElement="timeout"><dc:Bounds x="1602" y="402" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="terminate_di" bpmnElement="terminate" bioc:stroke="#5b21b6" bioc:fill="#ede9fe" color:background-color="#ede9fe" color:border-color="#5b21b6"><dc:Bounds x="1930" y="180" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end"><dc:Bounds x="2102" y="202" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sandbox_note_di" bpmnElement="sandbox_note"><dc:Bounds x="380" y="370" width="260" height="58" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f1_di" bpmnElement="f1"><di:waypoint x="188" y="220" /><di:waypoint x="235" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f2_di" bpmnElement="f2"><di:waypoint x="285" y="220" /><di:waypoint x="330" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f3_di" bpmnElement="f3"><di:waypoint x="670" y="220" /><di:waypoint x="720" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f4_di" bpmnElement="f4"><di:waypoint x="840" y="220" /><di:waypoint x="880" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="u1_di" bpmnElement="u1"><di:waypoint x="938" y="220" /><di:waypoint x="970" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="u2_di" bpmnElement="u2"><di:waypoint x="1070" y="220" /><di:waypoint x="1110" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="u3_di" bpmnElement="u3"><di:waypoint x="1210" y="220" /><di:waypoint x="1250" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="u4_di" bpmnElement="u4"><di:waypoint x="1350" y="220" /><di:waypoint x="1382" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f5_di" bpmnElement="f5"><di:waypoint x="1440" y="220" /><di:waypoint x="1500" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_upload_failed_di" bpmnElement="f_upload_failed"><di:waypoint x="1160" y="338" /><di:waypoint x="1160" y="360" /><di:waypoint x="1470" y="360" /><di:waypoint x="1470" y="220" /><di:waypoint x="1500" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_w_reply_di" bpmnElement="f_w_reply"><di:waypoint x="1525" y="195" /><di:waypoint x="1525" y="100" /><di:waypoint x="1602" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_gw_di" bpmnElement="f_reply_gw"><di:waypoint x="1638" y="100" /><di:waypoint x="1680" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_ok_di" bpmnElement="f_reply_ok"><di:waypoint x="1730" y="100" /><di:waypoint x="1780" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_ignored_di" bpmnElement="f_reply_ignored"><di:waypoint x="1705" y="125" /><di:waypoint x="1705" y="160" /><di:waypoint x="1540" y="160" /><di:waypoint x="1540" y="205" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_reply_loop_di" bpmnElement="f_reply_loop"><di:waypoint x="1830" y="60" /><di:waypoint x="1830" y="30" /><di:waypoint x="260" y="30" /><di:waypoint x="260" y="195" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_w_click_di" bpmnElement="f_w_click"><di:waypoint x="1550" y="220" /><di:waypoint x="1602" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_click_gw_di" bpmnElement="f_click_gw"><di:waypoint x="1638" y="220" /><di:waypoint x="1680" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_done_di" bpmnElement="f_done"><di:waypoint x="1730" y="220" /><di:waypoint x="1780" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_click_ignored_di" bpmnElement="f_click_ignored"><di:waypoint x="1705" y="245" /><di:waypoint x="1705" y="280" /><di:waypoint x="1540" y="280" /><di:waypoint x="1540" y="235" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_approved_end_di" bpmnElement="f_approved_end"><di:waypoint x="1880" y="220" /><di:waypoint x="1930" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_w_timeout_di" bpmnElement="f_w_timeout"><di:waypoint x="1525" y="245" /><di:waypoint x="1525" y="420" /><di:waypoint x="1602" y="420" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_timeout_end_di" bpmnElement="f_timeout_end"><di:waypoint x="1638" y="420" /><di:waypoint x="1990" y="420" /><di:waypoint x="1990" y="260" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_end_di" bpmnElement="f_end"><di:waypoint x="2050" y="220" /><di:waypoint x="2102" y="220" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="sandbox_note_link_di" bpmnElement="sandbox_note_link"><di:waypoint x="500" y="260" /><di:waypoint x="500" y="370" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

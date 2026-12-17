@@ -134,6 +134,7 @@ hack/cluster-slot start  --kubeconfig <file> --context <ctx> --cluster <id>     
 hack/cluster-slot attach ... --runtime demo --secrets-file <file with OPENROUTER_API_KEY>
 hack/cluster-slot start  ... --process review                                         # the bookings review
 hack/cluster-slot attach ... --runtime slack-tag --secrets-file <file>                 # examples/slack-tag
+hack/cluster-slot start  ... --process review-slack --slack-channel <id>             # the review in Slack
 hack/cluster-slot detach --kubeconfig <file> --context <ctx> --cluster <id>
 ```
 

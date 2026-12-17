@@ -21,10 +21,12 @@
 #   detach --cluster ID      deletes the slot's runtime, sandboxes, templates, atespace and namespace. The client stays:
 #                            revoke it where it was made.
 #   list                     the slots, their clusters and runtimes
-#   start --cluster ID [--process smoke|review]
+#   start --cluster ID [--process smoke|review|review-slack] [--slack-channel ID]
 #                            smoke (default): the sandbox connector alone (examples/bpmn/m3a-substrate-sandbox.bpmn),
 #                            waits for the result; review: the bookings review (examples/bpmn/agent-review-demo.bpmn)
-#                            on the demo or slack-tag runtime, started and left to the agent
+#                            on the demo or slack-tag runtime, started and left to the agent; review-slack: the
+#                            same review in a Slack channel (examples/bpmn/agent-review-slack.bpmn) on the slack-tag
+#                            runtime, with --slack-channel the ID of a channel the Slack app is a member of
 #   watch --cluster ID       the cluster's newest sandboxes and their state, every 3 seconds (Ctrl-C ends)
 # Options: --gateway NAMESPACE/SERVICE[:PORT] reaches the REST API through a port-forward instead of
 # CAMUNDA_REST_ADDRESS (start, and the slack-tag BPMNs); --images-tag TAG (this repository's images, default main);
@@ -44,6 +46,7 @@ runtime="sandbox"
 secrets_file=""
 add_to_router=false
 process="smoke"
+slack_channel=""
 gateway=""
 images_tag="main"
 connectors_image=""
@@ -61,6 +64,7 @@ while (($#)); do
     --secrets-file) secrets_file="$2"; shift 2 ;;
     --add-to-router) add_to_router=true; shift ;;
     --process) process="$2"; shift 2 ;;
+    --slack-channel) slack_channel="$2"; shift 2 ;;
     --gateway) gateway="$2"; shift 2 ;;
     --images-tag) images_tag="$2"; shift 2 ;;
     --connectors-image) connectors_image="$2"; shift 2 ;;
@@ -80,7 +84,7 @@ esac
 [[ -n "${KUBECONFIG_FILE}" && -n "${KUBE_CONTEXT}" ]] ||
   { printf 'error: --kubeconfig and --context are required\n' >&2; exit 2; }
 case "${runtime}" in sandbox | demo | slack-tag) ;; *) printf 'error: unknown runtime %s\n' "${runtime}" >&2; exit 2 ;; esac
-case "${process}" in smoke | review) ;; *) printf 'error: unknown process %s\n' "${process}" >&2; exit 2 ;; esac
+case "${process}" in smoke | review | review-slack) ;; *) printf 'error: unknown process %s\n' "${process}" >&2; exit 2 ;; esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=hack/lib/kind.sh
@@ -377,18 +381,32 @@ start() {
   [[ -n "${slot}" ]] || { printf 'error: cluster %s has no slot\n' "${cluster}" >&2; exit 1; }
   slot_runtime="$(kind_k get namespace "${slot}" -o jsonpath='{.metadata.labels.camunda\.io/sandbox-runtime}')"
   # The slack-tag runtime has the demo's job types and model key too; its template, dev-pi-v2, has pandas.
-  [[ "${process}" == smoke || "${slot_runtime}" == demo || "${slot_runtime}" == slack-tag ]] ||
-    { printf 'error: the review needs the demo or slack-tag runtime (attach --runtime demo)\n' >&2; exit 1; }
+  case "${process}" in
+    smoke) ;;
+    review)
+      [[ "${slot_runtime}" == demo || "${slot_runtime}" == slack-tag ]] ||
+        { printf 'error: the review needs the demo or slack-tag runtime (attach --runtime demo)\n' >&2; exit 1; } ;;
+    review-slack)
+      # It receives Slack through the slack-tag example's webhooks and socket bridge.
+      [[ "${slot_runtime}" == slack-tag ]] ||
+        { printf 'error: the Slack review needs the slack-tag runtime (attach --runtime slack-tag)\n' >&2; exit 1; }
+      [[ -n "${slack_channel}" ]] || { printf 'error: --slack-channel is required\n' >&2; exit 2; } ;;
+    *) printf 'error: unknown process %s\n' "${process}" >&2; exit 2 ;;
+  esac
   api_init "${slot}"
-  if [[ "${process}" == review ]]; then
+  if [[ "${process}" == review || "${process}" == review-slack ]]; then
+    local definition=agent-review-demo
+    [[ "${process}" == review-slack ]] && definition=agent-review-slack
     sed "s/type=\"io.camunda.agenticai:aiagent:subprocess:2\"/type=\"${agent_type}\"/" \
-      "${root}/examples/bpmn/agent-review-demo.bpmn" >"${work}/agent-review-demo.bpmn"
-    api_curl -X POST "${api}/v2/deployments" -F "resources=@${work}/agent-review-demo.bpmn" \
+      "${root}/examples/bpmn/${definition}.bpmn" >"${work}/${definition}.bpmn"
+    api_curl -X POST "${api}/v2/deployments" -F "resources=@${work}/${definition}.bpmn" \
       -F "resources=@${root}/examples/bpmn/agent-review-form.form" >/dev/null
     document="$(api_curl -X POST "${api}/v2/documents" -F "file=@${root}/examples/data/bookings-2026h1.csv;type=text/csv")"
     jq -n --argjson d "${document}" --arg k "slot-$(date +%s)" \
       --arg p "Review our bookings for January to June 2026. What did we spend, on what, and where? Find anything to look at before closing the half year: errors, risks, unusual patterns. Give me a short report and a chart of spending by month." \
-      '{processDefinitionId: "agent-review-demo", variables: {dataset: $d, userPrompt: $p, requestKey: $k}}' >"${work}/start.json"
+      --arg id "${definition}" --arg c "${slack_channel}" \
+      '{processDefinitionId: $id, variables: ({dataset: $d, userPrompt: $p, requestKey: $k}
+        + (if $c == "" then {} else {reviewChannel: $c, allowedUsers: []} end))}' >"${work}/start.json"
     instance="$(api_curl -X POST "${api}/v2/process-instances" -H 'Content-Type: application/json' \
       --data-binary @"${work}/start.json" | jq -r .processInstanceKey)"
     printf 'Review started: process instance %s on cluster %s\n' "${instance}" "${cluster}"
