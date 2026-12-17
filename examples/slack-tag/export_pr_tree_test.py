@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import subprocess
@@ -6,6 +7,11 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[2] / "images" / "dev-pi" / "export-pr-tree.py"
+
+spec = importlib.util.spec_from_file_location("export_pr_tree", SCRIPT)
+assert spec is not None and spec.loader is not None
+export_pr_tree = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(export_pr_tree)
 
 
 def run_git(repo: Path, *args: str) -> None:
@@ -36,8 +42,18 @@ class ExportPrTreeTest(unittest.TestCase):
     def test_missing_request_file_returns_has_pr_false(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             code, out = run_export(Path(tmp) / "missing.json")
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 0, msg=f"unexpected exit: {out}")
             self.assertEqual(out, {"hasPr": False})
+
+    def test_check_total_size_returns_none_within_limit(self) -> None:
+        self.assertIsNone(export_pr_tree.check_total_size({"hasPr": False}, limit=10_000))
+
+    def test_check_total_size_returns_error_string_over_limit(self) -> None:
+        payload = {"hasPr": True, "content": "x" * 100}
+        err = export_pr_tree.check_total_size(payload, limit=10)
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("exceeding the 10 bytes limit", err)
 
     def test_exports_modified_added_deleted_and_executable_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -70,7 +86,7 @@ class ExportPrTreeTest(unittest.TestCase):
             )
 
             code, out = run_export(req_file, "--consume")
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 0, msg=f"unexpected exit: {out}")
             self.assertTrue(out["hasPr"])
             self.assertFalse(req_file.exists())
 
@@ -109,7 +125,7 @@ class ExportPrTreeTest(unittest.TestCase):
             )
 
             code, out = run_export(req_file)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 0, msg=f"unexpected exit: {out}")
             self.assertTrue(out["hasPr"])
             self.assertEqual(len(out["blobs"]), 1)
             self.assertEqual(out["blobs"][0]["path"], "img.png")
@@ -144,7 +160,7 @@ class ExportPrTreeTest(unittest.TestCase):
             )
 
             code, out = run_export(req_file)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 0, msg=f"unexpected exit: {out}")
             self.assertTrue(out["hasPr"])
             self.assertEqual(out["tree"][0]["path"], "keep.txt")
             self.assertEqual(out["tree"][0]["content"], "committed\n")
