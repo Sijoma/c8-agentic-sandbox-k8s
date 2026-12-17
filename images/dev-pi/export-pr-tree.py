@@ -5,6 +5,11 @@ Reads /workspace/out/pr-request.json (or --request-file). If absent, prints {"ha
 Otherwise inspects the git repository in repoDir, collects changed/added/deleted text files,
 and prints a single JSON object to stdout for Camunda REST Connector tasks to push via
 GitHub's Git Data API without any write token ever entering the sandbox.
+
+Exit codes: 0 on success (hasPr true) and on the nothing-to-export path (hasPr false,
+no pending request or no changes); 2 on any error (bad request, missing base branch,
+payload size overflow, unexpected failure), with {"hasPr": false, "error": ...} printed
+to stdout so callers can distinguish "nothing to do" from "hard failure".
 """
 
 from __future__ import annotations
@@ -96,7 +101,6 @@ def build_tree(repo_dir: Path, base_branch: str = "main") -> tuple[list[dict[str
 
     tree: list[dict[str, object]] = []
     blobs: list[dict[str, str]] = []
-    total_bytes = 0
     summary_lines: list[str] = []
 
     for xy, rel_path in entries:
@@ -123,23 +127,26 @@ def build_tree(repo_dir: Path, base_branch: str = "main") -> tuple[list[dict[str
 
         if is_binary:
             b64 = base64.b64encode(raw).decode("ascii")
-            total_bytes += len(b64)
-            if total_bytes > MAX_TOTAL_BYTES:
-                raise ValueError(
-                    f"exported files exceed {MAX_TOTAL_BYTES} bytes limit for inline Git Data API payload"
-                )
             blobs.append({"path": rel_path, "mode": mode, "contentBase64": b64})
             summary_lines.append(f"{tag}  {rel_path} ({len(raw)} bytes, binary)")
         else:
-            total_bytes += len(raw)
-            if total_bytes > MAX_TOTAL_BYTES:
-                raise ValueError(
-                    f"exported files exceed {MAX_TOTAL_BYTES} bytes limit for inline Git Data API payload"
-                )
             tree.append({"path": rel_path, "mode": mode, "type": "blob", "content": content})
             summary_lines.append(f"{tag}  {rel_path} ({len(raw)} bytes)")
 
     return tree, blobs, "\n".join(summary_lines)
+
+
+def check_total_size(payload: dict[str, object], limit: int = MAX_TOTAL_BYTES) -> str | None:
+    """Return an error string if the serialized payload exceeds limit, else None.
+
+    Serializes exactly as main() prints it (separators=(",", ":"), utf-8), so the
+    measured byte count matches what is written to stdout.
+    """
+    payload_str = json.dumps(payload, separators=(",", ":"))
+    payload_bytes = len(payload_str.encode("utf-8"))
+    if payload_bytes > limit:
+        return f"exported payload is {payload_bytes} bytes, exceeding the {limit} bytes limit for inline Git Data API payload"
+    return None
 
 
 def export_pr_dict(req: dict) -> dict[str, object]:
@@ -172,6 +179,9 @@ def export_pr(request_file: Path, consume: bool) -> dict[str, object]:
 
     req = json.loads(request_file.read_text(encoding="utf-8"))
     payload = export_pr_dict(req)
+    error = check_total_size(payload)
+    if error:
+        raise ValueError(error)
     if consume:
         request_file.unlink()
     return payload
@@ -217,7 +227,12 @@ def main() -> int:
             payload = export_pr(Path(args.request_file), consume=args.consume)
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"hasPr": False, "error": str(exc)}))
-        return 1
+        return 2
+
+    error = check_total_size(payload)
+    if error:
+        print(json.dumps({"hasPr": False, "error": error}))
+        return 2
 
     print(json.dumps(payload, separators=(",", ":")))
     return 0
