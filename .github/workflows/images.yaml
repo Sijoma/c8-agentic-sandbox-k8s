@@ -16,6 +16,7 @@ on:
       - deploy/gke/**
       - deploy/templates/py312-v1.yaml
       - deploy/templates/dev-pi-v1.yaml
+      - deploy/templates/dev-pi-v2.yaml
       - deploy/kind/controller.yaml
       - examples/slack-tag/**
       - hack/lib/kind.sh

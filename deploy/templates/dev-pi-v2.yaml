@@ -1,0 +1,65 @@
+# ActorTemplate dev-pi-v2: coding sandbox with pi, git, ripgrep, Python 3.12, Node.js, and Go.
+# Sized at 1 vCPU and 1 GiB for kind (raise memoryBytes to 2147483648 on cloud clusters).
+# Created with:
+#   kubectl ate create actor-template -f deploy/templates/dev-pi-v2.yaml
+# after ${SANDBOX_IMAGE} is replaced with an image reference pinned by digest (images/dev-pi).
+metadata:
+  atespace: c8-poc
+  name: dev-pi-v2
+workerSelector:
+  matchLabels:
+    camunda.io/pool: sandbox
+containers:
+- name: sandbox
+  image: ${SANDBOX_IMAGE}
+  env:
+  # Python, curl, Node.js (pi), and git all trust Substrate's egress MITM CA bundle.
+  - name: SSL_CERT_FILE
+    value: /run/ate/egress-trust-bundle/trust-bundle.pem
+  - name: REQUESTS_CA_BUNDLE
+    value: /run/ate/egress-trust-bundle/trust-bundle.pem
+  - name: NODE_EXTRA_CA_CERTS
+    value: /run/ate/egress-trust-bundle/trust-bundle.pem
+  - name: GIT_SSL_CAINFO
+    value: /run/ate/egress-trust-bundle/trust-bundle.pem
+  # Placeholder only: atenet-egress replaces the Authorization header on the way out.
+  - name: OPENROUTER_API_KEY
+    value: egress-injected-placeholder
+  - name: PI_PROVIDER
+    value: openrouter
+  # GLM 5.3 Flash on OpenRouter's US host: in a comparison of the models a workspace allowed, it got every tool
+  # call and coding task right. The previous template had gpt-oss-120b on the EU host.
+  - name: PI_BASE_URL
+    value: https://us.openrouter.ai/api/v1
+  - name: PI_MODEL
+    value: z-ai/glm-5.3-flash
+  securityContext:
+    capabilities:
+      drop:
+      - ALL
+  wakeupProbe:
+    httpGet:
+      path: /v1/readyz
+      port: 80
+  volumeMounts:
+  - name: workspace
+    mountPath: /workspace
+  - name: system-info
+    mountPath: /run/ate/egress-trust-bundle
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 1073741824
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+volumes:
+- name: workspace
+  durableDir: {}
+- name: system-info
+  systemInfo:
+    dataSources:
+    - trustBundle:
+        names:
+        - egress-mitm.ate.dev
+        - system-roots.ate.dev
+        path: trust-bundle.pem

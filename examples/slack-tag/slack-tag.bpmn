@@ -8,7 +8,7 @@
      Socket Mode envelopes; on a cluster with public ingress, Slack posts directly).
   2. Guardrail checks optional channel/user allowlists.
   3. Camunda AI Agent Ad-Hoc Subprocess (io.camunda.agenticai:aiagent:subprocess:2) orchestrates 4 BPMN tools:
-     - run_coding_agent: runs pi inside an isolated dev-pi-v1 Substrate gVisor sandbox (posture: pi-github-ro; zero
+     - run_coding_agent: runs pi inside an isolated dev-pi-v2 Substrate gVisor sandbox (posture: pi-github-ro; zero
        GitHub write credentials inside the sandbox; hibernates after 30 s idle).
      - open_draft_pr: calls export-and-publish-pr -> publish-github-pr to export git changes (text + binary blobs) and
        open a GitHub Draft PR using Camunda's built-in createGithubAppInstallationToken.
@@ -156,10 +156,10 @@
           <zeebe:input source="openai" target="provider.type" />
           <zeebe:input source="completions" target="provider.openai.api.type" />
           <zeebe:input source="custom" target="provider.openai.backend.type" />
-          <zeebe:input source="https://eu.openrouter.ai/api/v1" target="provider.openai.backend.custom.endpoint" />
+          <zeebe:input source="https://us.openrouter.ai/api/v1" target="provider.openai.backend.custom.endpoint" />
           <zeebe:input source="apiKey" target="provider.openai.backend.custom.authentication.type" />
           <zeebe:input source="{{secrets.OPENROUTER_API_KEY}}" target="provider.openai.backend.custom.authentication.apiKey" />
-          <zeebe:input source="openai/gpt-oss-120b" target="provider.openai.model.model" />
+          <zeebe:input source="z-ai/glm-5.3-flash" target="provider.openai.model.model" />
           <zeebe:input source="modelDefault" target="provider.openai.api.completions.effort" />
           <zeebe:input source="=&quot;You are @camunda-tag, a coding assistant in Slack orchestrated by Camunda 8. You have four tools: 1) list_accessible_repos: lists every GitHub repository your GitHub App can access (call this whenever asked which repos you can access or to verify exact owner/repo/default_branch). 2) read_github: read-only GET requests against GitHub REST API (issues, PRs, comments, files). 3) run_coding_agent: runs pi inside an isolated gVisor Substrate sandbox (/workspace, persistent across turns) to clone public repos, read/edit files, generate assets, and run tests. The sandbox intentionally has NO GitHub write credentials. 4) open_draft_pr: exports the git changes from the sandbox and opens a real GitHub Draft Pull Request using Camunda's GitHub App. Whenever the user asks you to make a PR (or asks for a code change to be opened as a PR), first use run_coding_agent to clone/edit the repo in /workspace/&lt;repo&gt;, then IMMEDIATELY call open_draft_pr yourself with the exact repoDir, owner, repo, baseBranch, a unique branchName, commitMessage, prTitle, and prBody. Never tell the user you cannot open PRs or ask them to push manually. Reply concisely in Slack formatting and always include the live PR URL when you open one.&quot;" target="data.systemPrompt.prompt" />
           <zeebe:input source="=promptText" target="data.userPrompt.prompt" />
