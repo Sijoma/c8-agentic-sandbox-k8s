@@ -11,7 +11,11 @@ import urllib.request
 PREFIX = "sk-" + "or-"  # what an OpenRouter key starts with; built at run time so this file does not match itself
 
 
-def call(url, auth=None):
+def call(url: str, auth: str | None = None) -> tuple[int | str, dict | None | str]:
+    """Fetch *url* (optionally with an Authorization header) without leaking its body.
+
+    Returns (status, parsed JSON or None), or ("refused", exception type name) on connection errors.
+    """
     # Cloudflare in front of some APIs refuses Python's default user agent; any explicit one passes.
     headers = {"User-Agent": "c8-sandbox-probe/1"}
     if auth:
@@ -30,7 +34,8 @@ def call(url, auth=None):
         return "refused", type(getattr(e, "reason", e)).__name__
 
 
-def report(what, result):
+def report(what: str, result: object) -> None:
+    """Print one probe outcome as a fixed-width line."""
     print(f"{what:58} {result}")
 
 
