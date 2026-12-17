@@ -1,0 +1,11 @@
+{
+  "name": "c8-architecture-diagram",
+  "private": true,
+  "type": "module",
+  "description": "Renders docs/architecture.excalidraw to docs/architecture.svg (hack/render-architecture).",
+  "dependencies": {
+    "@excalidraw/utils": "0.1.10",
+    "roughjs": "4.6.6",
+    "subset-font": "2.10.0"
+  }
+}
