@@ -46,6 +46,7 @@
           <zeebe:input source="wc -l &lt; data/bookings.csv &amp;&amp; head -n 3 data/bookings.csv" target="data.toolCall.command" />
           <zeebe:input source="=[{path: &quot;data/bookings.csv&quot;, document: dataset}]" target="data.toolCall.inputs" />
           <zeebe:input source="PT1M" target="data.toolCall.timeout" />
+          <zeebe:input source="python-data" target="data.posture" />
         </zeebe:ioMapping>
         <zeebe:taskHeaders>
           <zeebe:header key="elementTemplateVersion" value="2" />
@@ -58,6 +59,7 @@
           <zeebe:property name="sandboxOperation" value="exec" />
           <zeebe:property name="sandboxMode" value="standalone" />
           <zeebe:property name="sandboxLanguage" value="shell" />
+          <zeebe:property name="sandboxEnvironment" value="python-data" />
         </zeebe:properties>
       </bpmn:extensionElements>
       <bpmn:incoming>f1</bpmn:incoming>
@@ -124,6 +126,7 @@
             <zeebe:input source="=fromAi(toolCall.command, &quot;The shell command to run, for example python3 analyse.py&quot;)" target="data.toolCall.command" />
             <zeebe:input source="=(for p in split(fromAi(toolCall.outputFiles, &quot;Comma-separated paths of charts to post in the thread after the command, for example out/by_month.png; empty for none&quot;), &quot;,&quot;) return trim(p))[item != &quot;&quot;]" target="data.toolCall.outputs" />
             <zeebe:input source="PT2M" target="data.toolCall.timeout" />
+            <zeebe:input source="python-data" target="data.posture" />
             <zeebe:output source="=sandboxResult" target="toolCallResult" />
             <zeebe:output source="=concatenate(charts, (if sandboxResult.result = null or sandboxResult.result.outputs = null then [] else sandboxResult.result.outputs[document != null].document))" target="charts" />
           </zeebe:ioMapping>
@@ -138,6 +141,7 @@
             <zeebe:property name="sandboxOperation" value="exec" />
             <zeebe:property name="sandboxMode" value="standalone" />
             <zeebe:property name="sandboxLanguage" value="shell" />
+            <zeebe:property name="sandboxEnvironment" value="python-data" />
           </zeebe:properties>
         </bpmn:extensionElements>
         <bpmn:dataOutputAssociation id="sb_2">

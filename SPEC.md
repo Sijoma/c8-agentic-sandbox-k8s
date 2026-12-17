@@ -397,7 +397,8 @@ Implemented in `connector/element-templates/substrate-sandbox-connector.json` (v
 valid against the element template JSON schema. Version 2 is a form laid out like Camunda's "Run Code with AWS Bedrock Code
 Interpreter": Operation, Code Execution (language: Python and JavaScript code run from a quoted heredoc, or a
 shell command; files in, files to retrieve, timeout), Session Settings (sandbox key
-or, to end it, handle; network posture), Output mapping, Error handling and Retries (with job timeout). Inside an AI Agent
+or, to end it, handle; sandbox environment: a posture by name, which names the image and the network, chosen from a
+list with "the runtime's default" and "other"), Output mapping, Error handling and Retries (with job timeout). Inside an AI Agent
 sub-process the command is `fromAi(...)`, which makes the task a tool of the agent. Version 1's "Standalone" mode takes
 any `toolCall` expression, which the M3a process uses for `exec` as well. Version 2 sets the job timeout as the task header
 `jobTimeout` (default `PT6M`, as Camunda's own templates do on 8.10); without it, the runtime's job worker default

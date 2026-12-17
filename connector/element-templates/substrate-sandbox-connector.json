@@ -386,21 +386,114 @@
       }
     },
     {
-      "id": "posture",
-      "label": "Network posture",
+      "id": "environment",
+      "label": "Sandbox environment",
       "group": "session",
-      "type": "String",
-      "optional": true,
-      "description": "Where code in the sandbox may connect: a posture the connector runtime defines. Empty: no network. A posture can add an API key to requests at the egress gateway; the sandbox never holds it.",
+      "type": "Dropdown",
+      "value": "python-data",
+      "description": "What the sandbox has and may reach: the image with its tools, and the network. The connector runtime defines the environments; a name it does not define fails the task, with the names it has.",
+      "choices": [
+        {
+          "name": "Python for data (python-data): Python 3.12, pandas, matplotlib; no network",
+          "value": "python-data"
+        },
+        {
+          "name": "Coding agent (pi-github-ro): Python, Node.js, git, pi; GitHub and the model API, key added outside",
+          "value": "pi-github-ro"
+        },
+        {
+          "name": "The runtime's default",
+          "value": "default"
+        },
+        {
+          "name": "Other (enter a name)",
+          "value": "other"
+        }
+      ],
       "binding": {
-        "type": "zeebe:input",
-        "name": "data.posture"
+        "type": "zeebe:property",
+        "name": "sandboxEnvironment"
       },
       "condition": {
         "property": "operation",
         "oneOf": [
           "exec",
           "tool"
+        ]
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "python-data",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.posture"
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "oneOf": [
+              "exec",
+              "tool"
+            ]
+          },
+          {
+            "property": "environment",
+            "equals": "python-data"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "pi-github-ro",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.posture"
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "oneOf": [
+              "exec",
+              "tool"
+            ]
+          },
+          {
+            "property": "environment",
+            "equals": "pi-github-ro"
+          }
+        ]
+      }
+    },
+    {
+      "id": "posture",
+      "label": "Environment name",
+      "group": "session",
+      "type": "String",
+      "description": "The name of a sandbox environment (a posture) this connector runtime defines.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.posture"
+      },
+      "constraints": {
+        "notEmpty": true
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "oneOf": [
+              "exec",
+              "tool"
+            ]
+          },
+          {
+            "property": "environment",
+            "equals": "other"
+          }
         ]
       }
     },

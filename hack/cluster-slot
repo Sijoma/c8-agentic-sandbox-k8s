@@ -203,6 +203,36 @@ api_init() {
 }
 api_curl() { curl -fsS -H @"${work}/auth-header" "$@"; }
 
+# The image of a sandbox template of this repository.
+template_image() {
+  case "$1" in
+    py312-data-*) printf 'sandbox-py312-data' ;;
+    dev-pi-*) printf 'sandbox-dev-pi' ;;
+    *) printf 'error: no image known for template %s\n' "$1" >&2; exit 1 ;;
+  esac
+}
+
+# Registers a sandbox template in the slot's atespace unless it is there, and waits for its golden snapshot.
+# Arguments: slot, template, image name, memory in bytes (empty: the template's), image reference (empty: pinned main).
+ensure_template() {
+  local slot="$1" template="$2" image_name="$3" memory="$4" image="$5" golden=""
+  say "Template ${template}"
+  if ! kind_ate get actor-template "${template}" -a "${slot}" >/dev/null 2>&1; then
+    [[ -n "${image}" ]] || image="$(pin_digest "${images}/${image_name}:${images_tag}")"
+    # shellcheck disable=SC2016 # envsubst takes the variable name literally
+    SANDBOX_IMAGE="${image}" envsubst '${SANDBOX_IMAGE}' <"${root}/deploy/templates/${template}.yaml" |
+      sed -e "s/^  atespace: c8-poc$/  atespace: ${slot}/" \
+        ${memory:+-e "s/memoryBytes: [0-9]*/memoryBytes: ${memory}/"} | kind_ate create actor-template -f - >/dev/null
+  fi
+  for _ in $(seq 1 60); do
+    golden="$(kind_ate get actor-template "${template}" -a "${slot}" -o json 2>/dev/null |
+      jq -r '.status.goldenSnapshotStatus.goldenTag.name // empty')"
+    [[ -n "${golden}" ]] && break
+    sleep 10
+  done
+  printf 'golden snapshot: %s\n' "${golden:-NOT READY}"
+}
+
 attach() {
   need_cluster
   [[ -n "${client_env_file}" && -f "${client_env_file}" ]] ||
@@ -246,22 +276,14 @@ attach() {
     # dev-pi-v2 is sized for kind; a coding agent needs 2 GiB on a cloud cluster.
     slack-tag) template=dev-pi-v2 image_name=sandbox-dev-pi runtime_image="${camunda_connectors_bundle}" memory=2147483648 ;;
   esac
-  say "Template ${template}"
-  if ! kind_ate get actor-template "${template}" -a "${slot}" >/dev/null 2>&1; then
-    [[ -n "${sandbox_image}" ]] || sandbox_image="$(pin_digest "${images}/${image_name}:${images_tag}")"
-    # shellcheck disable=SC2016 # envsubst takes the variable name literally
-    SANDBOX_IMAGE="${sandbox_image}" envsubst '${SANDBOX_IMAGE}' <"${root}/deploy/templates/${template}.yaml" |
-      sed -e "s/^  atespace: c8-poc$/  atespace: ${slot}/" \
-        ${memory:+-e "s/memoryBytes: [0-9]*/memoryBytes: ${memory}/"} | kind_ate create actor-template -f - >/dev/null
-  fi
-  local golden=""
-  for _ in $(seq 1 60); do
-    golden="$(kind_ate get actor-template "${template}" -a "${slot}" -o json 2>/dev/null |
-      jq -r '.status.goldenSnapshotStatus.goldenTag.name // empty')"
-    [[ -n "${golden}" ]] && break
-    sleep 10
+  # The runtime's default template, then the templates of the sandbox environments (deploy/slots/environments.json)
+  # that differ from it, so that a model can pick an environment by name on any slot.
+  ensure_template "${slot}" "${template}" "${image_name}" "${memory}" "${sandbox_image}"
+  local extra
+  for extra in $(jq -r '.[].template // empty' "${root}/deploy/slots/environments.json" | sort -u); do
+    [[ "${extra}" == "${template}" ]] && continue
+    ensure_template "${slot}" "${extra}" "$(template_image "${extra}")" "" ""
   done
-  printf 'golden snapshot: %s\n' "${golden:-NOT READY}"
 
   say "The cluster's client and the runtime's secrets"
   kind_k -n "${slot}" create secret generic camunda-client --from-env-file="${client_env_file}" \
@@ -310,12 +332,17 @@ attach() {
 
   say "Connectors runtime and sandbox controller"
   grep -v '^#' "${root}/deploy/slots/connectors-${runtime}.env" >"${work}/connectors.env"
+  # The sandbox environments a model can name (the element template's "Sandbox environment", a posture each): the
+  # shared ones, and for slack-tag its coding agent's, whose model key is in the slot's egress namespace.
+  cp "${root}/deploy/slots/environments.json" "${work}/postures.json"
   if [[ "${runtime}" == slack-tag ]]; then
     credential_policy add "${slot}"
     jq -c --arg ns "${slot}-egress" \
       '."pi-github-ro".rules[0].credential = "ate-secret://k8s.io/default/\($ns)/openrouter/api-key"' \
-      "${root}/examples/slack-tag/posture-pi-github-ro.json" | sed 's/^/CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES=/' >>"${work}/connectors.env"
+      "${root}/examples/slack-tag/posture-pi-github-ro.json" >"${work}/slack-tag-posture.json"
+    jq -s add "${root}/deploy/slots/environments.json" "${work}/slack-tag-posture.json" >"${work}/postures.json"
   fi
+  printf 'CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES=%s\n' "$(jq -c . "${work}/postures.json")" >>"${work}/connectors.env"
   kind_k -n "${slot}" create configmap connectors-env --from-env-file="${work}/connectors.env" \
     --dry-run=client -o yaml | kind_k apply -f - >/dev/null
   # shellcheck disable=SC2016 # envsubst takes the variable names literally; ${CAMUNDA_...} stay for Spring

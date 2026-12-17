@@ -1,0 +1,6 @@
+{
+  "python-data": {
+    "template": "py312-data-v3",
+    "rules": []
+  }
+}

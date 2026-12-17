@@ -157,6 +157,12 @@ hack/cluster-slot start  ... --process review-slack --slack-channel <id>        
 hack/cluster-slot detach --kubeconfig <file> --context <ctx> --cluster <id>
 ```
 
+Every slot gets the sandbox environments of [`deploy/slots/environments.json`](deploy/slots/environments.json), which a
+model names in the sandbox task's "Sandbox environment" field: `python-data` (Python 3.12 with pandas and matplotlib, no
+network) and, on the `slack-tag` runtime, `pi-github-ro` (the coding agent: GitHub and the model API). Each one is a
+posture that names its template, so the model says what the code can use; a name the runtime does not define fails the
+task.
+
 ## License
 
 [Apache License 2.0](LICENSE); third-party material in [NOTICE](NOTICE). The vendored Substrate API
