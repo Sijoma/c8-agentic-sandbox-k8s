@@ -1,0 +1,39 @@
+{
+  "type": "default",
+  "id": "sandbox-environments-results",
+  "executionPlatform": "Camunda Cloud",
+  "executionPlatformVersion": "8.10.0",
+  "schemaVersion": 16,
+  "components": [
+    {
+      "type": "text",
+      "id": "intro",
+      "text": "### The same check in three sandbox environments\nEach column is one sandbox: its tools, and which hosts it could reach. The sandboxes are already ended.",
+      "layout": { "row": "row_intro", "columns": null }
+    },
+    {
+      "type": "textarea",
+      "id": "python_data",
+      "key": "pythonData",
+      "label": "Python for data (python-data)",
+      "readonly": true,
+      "layout": { "row": "row_results", "columns": 4 }
+    },
+    {
+      "type": "textarea",
+      "id": "coding_agent",
+      "key": "codingAgent",
+      "label": "Coding agent (pi-github-ro)",
+      "readonly": true,
+      "layout": { "row": "row_results", "columns": 4 }
+    },
+    {
+      "type": "textarea",
+      "id": "runtime_default",
+      "key": "runtimeDefault",
+      "label": "The runtime's default",
+      "readonly": true,
+      "layout": { "row": "row_results", "columns": 4 }
+    }
+  ]
+}

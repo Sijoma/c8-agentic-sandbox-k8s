@@ -32,9 +32,19 @@
       <bpmn:incoming>f_python_data_done</bpmn:incoming>
       <bpmn:incoming>f_coding_agent_done</bpmn:incoming>
       <bpmn:incoming>f_runtime_default_done</bpmn:incoming>
-      <bpmn:outgoing>f_end</bpmn:outgoing>
+      <bpmn:outgoing>f_look</bpmn:outgoing>
     </bpmn:parallelGateway>
-    <bpmn:sequenceFlow id="f_end" sourceRef="join" targetRef="end" />
+    <bpmn:sequenceFlow id="f_look" sourceRef="join" targetRef="look" />
+    <bpmn:userTask id="look" name="Look at the results">
+      <bpmn:documentation>The three outputs side by side, in Tasklist. Complete the task to end the process.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:userTask />
+        <zeebe:formDefinition formId="sandbox-environments-results" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_look</bpmn:incoming>
+      <bpmn:outgoing>f_end</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="f_end" sourceRef="look" targetRef="end" />
     <bpmn:endEvent id="end" name="Compared">
       <bpmn:incoming>f_end</bpmn:incoming>
     </bpmn:endEvent>
@@ -44,7 +54,7 @@
         <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
         <zeebe:ioMapping>
           <zeebe:input source="exec" target="data.toolCall.operation" />
-          <zeebe:input source="import sys, shutil, importlib.util, urllib.request&#10;print(&quot;python&quot;, sys.version.split()[0])&#10;for module in [&quot;pandas&quot;, &quot;matplotlib&quot;]:&#10;    print(module, &quot;installed&quot; if importlib.util.find_spec(module) else &quot;missing&quot;)&#10;for tool in [&quot;node&quot;, &quot;git&quot;, &quot;pi&quot;]:&#10;    print(tool, shutil.which(tool) or &quot;missing&quot;)&#10;for url in [&quot;https://pypi.org&quot;, &quot;https://api.github.com&quot;, &quot;https://openrouter.ai/api/v1/models&quot;]:&#10;    try:&#10;        urllib.request.urlopen(url, timeout=5)&#10;        print(url, &quot;reachable&quot;)&#10;    except Exception as e:&#10;        print(url, &quot;blocked:&quot;, type(e).__name__)" target="data.toolCall.code" />
+          <zeebe:input source="import sys, shutil, importlib.util, urllib.request&#10;print(&quot;Python&quot;, sys.version.split()[0])&#10;print()&#10;print(&quot;Tools&quot;)&#10;for module in [&quot;pandas&quot;, &quot;matplotlib&quot;]:&#10;    print(&quot;✓&quot; if importlib.util.find_spec(module) else &quot;✗&quot;, module)&#10;for tool in [&quot;node&quot;, &quot;git&quot;, &quot;pi&quot;]:&#10;    print(&quot;✓&quot; if shutil.which(tool) else &quot;✗&quot;, tool)&#10;print()&#10;print(&quot;Network&quot;)&#10;for host, url in [(&quot;pypi.org&quot;, &quot;https://pypi.org&quot;), (&quot;api.github.com&quot;, &quot;https://api.github.com&quot;),&#10;                  (&quot;openrouter.ai&quot;, &quot;https://openrouter.ai/api/v1/models&quot;)]:&#10;    try:&#10;        urllib.request.urlopen(url, timeout=5)&#10;        print(&quot;✓&quot;, host)&#10;    except Exception:&#10;        print(&quot;✗&quot;, host)" target="data.toolCall.code" />
           <zeebe:input source="=&quot;python3 - &lt;&lt;'CAMUNDA_CODE'\n&quot; + code + &quot;\nCAMUNDA_CODE&quot;" target="data.toolCall.command" />
           <zeebe:input source="=requestKey + &quot;-python_data&quot;" target="data.toolCall.requestKey" />
           <zeebe:input source="PT1M" target="data.toolCall.timeout" />
@@ -96,7 +106,7 @@
         <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
         <zeebe:ioMapping>
           <zeebe:input source="exec" target="data.toolCall.operation" />
-          <zeebe:input source="import sys, shutil, importlib.util, urllib.request&#10;print(&quot;python&quot;, sys.version.split()[0])&#10;for module in [&quot;pandas&quot;, &quot;matplotlib&quot;]:&#10;    print(module, &quot;installed&quot; if importlib.util.find_spec(module) else &quot;missing&quot;)&#10;for tool in [&quot;node&quot;, &quot;git&quot;, &quot;pi&quot;]:&#10;    print(tool, shutil.which(tool) or &quot;missing&quot;)&#10;for url in [&quot;https://pypi.org&quot;, &quot;https://api.github.com&quot;, &quot;https://openrouter.ai/api/v1/models&quot;]:&#10;    try:&#10;        urllib.request.urlopen(url, timeout=5)&#10;        print(url, &quot;reachable&quot;)&#10;    except Exception as e:&#10;        print(url, &quot;blocked:&quot;, type(e).__name__)" target="data.toolCall.code" />
+          <zeebe:input source="import sys, shutil, importlib.util, urllib.request&#10;print(&quot;Python&quot;, sys.version.split()[0])&#10;print()&#10;print(&quot;Tools&quot;)&#10;for module in [&quot;pandas&quot;, &quot;matplotlib&quot;]:&#10;    print(&quot;✓&quot; if importlib.util.find_spec(module) else &quot;✗&quot;, module)&#10;for tool in [&quot;node&quot;, &quot;git&quot;, &quot;pi&quot;]:&#10;    print(&quot;✓&quot; if shutil.which(tool) else &quot;✗&quot;, tool)&#10;print()&#10;print(&quot;Network&quot;)&#10;for host, url in [(&quot;pypi.org&quot;, &quot;https://pypi.org&quot;), (&quot;api.github.com&quot;, &quot;https://api.github.com&quot;),&#10;                  (&quot;openrouter.ai&quot;, &quot;https://openrouter.ai/api/v1/models&quot;)]:&#10;    try:&#10;        urllib.request.urlopen(url, timeout=5)&#10;        print(&quot;✓&quot;, host)&#10;    except Exception:&#10;        print(&quot;✗&quot;, host)" target="data.toolCall.code" />
           <zeebe:input source="=&quot;python3 - &lt;&lt;'CAMUNDA_CODE'\n&quot; + code + &quot;\nCAMUNDA_CODE&quot;" target="data.toolCall.command" />
           <zeebe:input source="=requestKey + &quot;-coding_agent&quot;" target="data.toolCall.requestKey" />
           <zeebe:input source="PT1M" target="data.toolCall.timeout" />
@@ -148,7 +158,7 @@
         <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
         <zeebe:ioMapping>
           <zeebe:input source="exec" target="data.toolCall.operation" />
-          <zeebe:input source="import sys, shutil, importlib.util, urllib.request&#10;print(&quot;python&quot;, sys.version.split()[0])&#10;for module in [&quot;pandas&quot;, &quot;matplotlib&quot;]:&#10;    print(module, &quot;installed&quot; if importlib.util.find_spec(module) else &quot;missing&quot;)&#10;for tool in [&quot;node&quot;, &quot;git&quot;, &quot;pi&quot;]:&#10;    print(tool, shutil.which(tool) or &quot;missing&quot;)&#10;for url in [&quot;https://pypi.org&quot;, &quot;https://api.github.com&quot;, &quot;https://openrouter.ai/api/v1/models&quot;]:&#10;    try:&#10;        urllib.request.urlopen(url, timeout=5)&#10;        print(url, &quot;reachable&quot;)&#10;    except Exception as e:&#10;        print(url, &quot;blocked:&quot;, type(e).__name__)" target="data.toolCall.code" />
+          <zeebe:input source="import sys, shutil, importlib.util, urllib.request&#10;print(&quot;Python&quot;, sys.version.split()[0])&#10;print()&#10;print(&quot;Tools&quot;)&#10;for module in [&quot;pandas&quot;, &quot;matplotlib&quot;]:&#10;    print(&quot;✓&quot; if importlib.util.find_spec(module) else &quot;✗&quot;, module)&#10;for tool in [&quot;node&quot;, &quot;git&quot;, &quot;pi&quot;]:&#10;    print(&quot;✓&quot; if shutil.which(tool) else &quot;✗&quot;, tool)&#10;print()&#10;print(&quot;Network&quot;)&#10;for host, url in [(&quot;pypi.org&quot;, &quot;https://pypi.org&quot;), (&quot;api.github.com&quot;, &quot;https://api.github.com&quot;),&#10;                  (&quot;openrouter.ai&quot;, &quot;https://openrouter.ai/api/v1/models&quot;)]:&#10;    try:&#10;        urllib.request.urlopen(url, timeout=5)&#10;        print(&quot;✓&quot;, host)&#10;    except Exception:&#10;        print(&quot;✗&quot;, host)" target="data.toolCall.code" />
           <zeebe:input source="=&quot;python3 - &lt;&lt;'CAMUNDA_CODE'\n&quot; + code + &quot;\nCAMUNDA_CODE&quot;" target="data.toolCall.command" />
           <zeebe:input source="=requestKey + &quot;-runtime_default&quot;" target="data.toolCall.requestKey" />
           <zeebe:input source="PT1M" target="data.toolCall.timeout" />
@@ -193,7 +203,7 @@
       <bpmn:outgoing>f_runtime_default_done</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:sequenceFlow id="f_runtime_default_done" sourceRef="end_runtime_default" targetRef="join" />
-    <bpmn:textAnnotation id="note"><bpmn:text>The same Python check in each sandbox. Only the "Sandbox environment" differs. Compare the variables pythonData, codingAgent and runtimeDefault in Operate.</bpmn:text></bpmn:textAnnotation>
+    <bpmn:textAnnotation id="note"><bpmn:text>The same Python check in each sandbox. Only the "Sandbox environment" differs. The results show side by side in Tasklist.</bpmn:text></bpmn:textAnnotation>
     <bpmn:association id="note_link" sourceRef="python_data" targetRef="note" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="diagram">
@@ -201,7 +211,8 @@
       <bpmndi:BPMNShape id="start_di" bpmnElement="start"><dc:Bounds x="152" y="252" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="split_di" bpmnElement="split"><dc:Bounds x="235" y="245" width="50" height="50" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="join_di" bpmnElement="join"><dc:Bounds x="655" y="245" width="50" height="50" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="end_di" bpmnElement="end"><dc:Bounds x="752" y="252" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="look_di" bpmnElement="look"><dc:Bounds x="750" y="230" width="120" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end"><dc:Bounds x="912" y="252" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="note_di" bpmnElement="note"><dc:Bounds x="330" y="15" width="330" height="60" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="python_data_di" bpmnElement="python_data" bioc:stroke="#5b21b6" bioc:fill="#ede9fe" color:background-color="#ede9fe" color:border-color="#5b21b6"><dc:Bounds x="330" y="100" width="120" height="80" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="end_python_data_di" bpmnElement="end_python_data" bioc:stroke="#5b21b6" bioc:fill="#ede9fe" color:background-color="#ede9fe" color:border-color="#5b21b6"><dc:Bounds x="490" y="100" width="120" height="80" /></bpmndi:BPMNShape>
@@ -219,7 +230,8 @@
       <bpmndi:BPMNEdge id="f_runtime_default_di" bpmnElement="f_runtime_default"><di:waypoint x="260" y="295" /><di:waypoint x="260" y="400" /><di:waypoint x="330" y="400" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_runtime_default_done_di" bpmnElement="f_runtime_default_done"><di:waypoint x="610" y="400" /><di:waypoint x="680" y="400" /><di:waypoint x="680" y="295" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_start_di" bpmnElement="f_start"><di:waypoint x="188" y="270" /><di:waypoint x="235" y="270" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_end_di" bpmnElement="f_end"><di:waypoint x="705" y="270" /><di:waypoint x="752" y="270" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_look_di" bpmnElement="f_look"><di:waypoint x="705" y="270" /><di:waypoint x="750" y="270" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_end_di" bpmnElement="f_end"><di:waypoint x="870" y="270" /><di:waypoint x="912" y="270" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="note_link_di" bpmnElement="note_link"><di:waypoint x="390" y="100" /><di:waypoint x="420" y="75" /></bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
