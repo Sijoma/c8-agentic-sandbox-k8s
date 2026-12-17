@@ -57,6 +57,7 @@
         <zeebe:properties>
           <zeebe:property name="sandboxOperation" value="exec" />
           <zeebe:property name="sandboxMode" value="standalone" />
+          <zeebe:property name="sandboxLanguage" value="shell" />
         </zeebe:properties>
       </bpmn:extensionElements>
       <bpmn:incoming>f1</bpmn:incoming>
@@ -136,6 +137,7 @@
           <zeebe:properties>
             <zeebe:property name="sandboxOperation" value="exec" />
             <zeebe:property name="sandboxMode" value="standalone" />
+            <zeebe:property name="sandboxLanguage" value="shell" />
           </zeebe:properties>
         </bpmn:extensionElements>
         <bpmn:dataOutputAssociation id="sb_2">

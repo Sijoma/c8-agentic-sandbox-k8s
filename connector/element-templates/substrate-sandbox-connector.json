@@ -171,20 +171,128 @@
       }
     },
     {
+      "id": "language",
+      "label": "Language",
+      "group": "codeExecution",
+      "type": "Dropdown",
+      "value": "python",
+      "description": "The language of the code. JavaScript needs Node.js in the sandbox image.",
+      "choices": [
+        {
+          "name": "Python",
+          "value": "python"
+        },
+        {
+          "name": "JavaScript",
+          "value": "javascript"
+        },
+        {
+          "name": "Shell command",
+          "value": "shell"
+        }
+      ],
+      "binding": {
+        "type": "zeebe:property",
+        "name": "sandboxLanguage"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
+      "id": "code",
+      "label": "Code",
+      "group": "codeExecution",
+      "type": "Text",
+      "feel": "optional",
+      "description": "The code to run, in /workspace. Inside an AI Agent sub-process, let the model write it: =fromAi(toolCall.code, \"The Python code to run\").",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.code"
+      },
+      "constraints": {
+        "notEmpty": true
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "equals": "exec"
+          },
+          {
+            "property": "language",
+            "oneOf": [
+              "python",
+              "javascript"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "=\"python3 - <<'CAMUNDA_CODE'\\n\" + code + \"\\nCAMUNDA_CODE\"",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.command"
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "equals": "exec"
+          },
+          {
+            "property": "language",
+            "equals": "python"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "=\"node - <<'CAMUNDA_CODE'\\n\" + code + \"\\nCAMUNDA_CODE\"",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.command"
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "equals": "exec"
+          },
+          {
+            "property": "language",
+            "equals": "javascript"
+          }
+        ]
+      }
+    },
+    {
       "id": "command",
       "label": "Command",
       "group": "codeExecution",
       "type": "Text",
       "feel": "optional",
       "optional": true,
-      "description": "The shell command to run in /workspace, for example python3 analyse.py. Inside an AI Agent sub-process, let the model write it: =fromAi(toolCall.command, \"The shell command to run\").",
+      "description": "A shell command, run in /workspace, for example python3 analyse.py. Inside an AI Agent sub-process, let the model write it: =fromAi(toolCall.command, \"The shell command to run\").",
       "binding": {
         "type": "zeebe:input",
         "name": "data.toolCall.command"
       },
       "condition": {
-        "property": "operation",
-        "equals": "exec"
+        "allMatch": [
+          {
+            "property": "operation",
+            "equals": "exec"
+          },
+          {
+            "property": "language",
+            "equals": "shell"
+          }
+        ]
       }
     },
     {
@@ -346,7 +454,7 @@
       "type": "Text",
       "feel": "required",
       "optional": true,
-      "description": "Expression to map the response into process variables, for example ={sandboxHandle: handle, preview: result.output}.",
+      "description": "Expression to map the response into process variables, for example ={stdout: result.output, exitCode: result.exitCode, files: result.outputs[document != null].document, sandboxHandle: handle}: output is stdout and stderr together.",
       "binding": {
         "type": "zeebe:taskHeader",
         "key": "resultExpression"

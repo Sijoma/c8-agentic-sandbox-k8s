@@ -395,7 +395,8 @@ The terminate task after an AI Agent Sub-process needs "Include agent context" o
 
 Implemented in `connector/element-templates/substrate-sandbox-connector.json` (version 2; version 1 under `versioned/`),
 valid against the element template JSON schema. Version 2 is a form laid out like Camunda's "Run Code with AWS Bedrock Code
-Interpreter": Operation, Code Execution (command, files in, files to retrieve, timeout), Session Settings (sandbox key
+Interpreter": Operation, Code Execution (language: Python and JavaScript code run from a quoted heredoc, or a
+shell command; files in, files to retrieve, timeout), Session Settings (sandbox key
 or, to end it, handle; network posture), Output mapping, Error handling and Retries (with job timeout). Inside an AI Agent
 sub-process the command is `fromAi(...)`, which makes the task a tool of the agent. Version 1's "Standalone" mode takes
 any `toolCall` expression, which the M3a process uses for `exec` as well. Version 2 sets the job timeout as the task header
