@@ -1,0 +1,10 @@
+<!doctype html><html><body><div id="canvas" style="width:2000px;height:1000px"></div>
+<script src="node_modules/bpmn-js/dist/bpmn-viewer.production.min.js"></script>
+<script>
+(async () => {
+  const xml = await (await fetch('process.bpmn')).text();
+  const viewer = new BpmnJS({ container: '#canvas' });
+  await viewer.importXML(xml);
+  window.result = (await viewer.saveSVG()).svg;
+})().catch((e) => { window.result = 'ERROR ' + e; });
+</script></body></html>

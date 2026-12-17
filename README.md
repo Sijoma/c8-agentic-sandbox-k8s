@@ -79,6 +79,25 @@ it, through the router. The isolation checks of the conformance suite test this 
 sandbox against another, and an authorization at the router per atespace (`SPEC.md` section 11). The diagram's source
 is [`docs/isolation.excalidraw`](docs/isolation.excalidraw).
 
+## Example: a bookings review in Slack
+
+![The bookings review in Slack: the bookings go into a sandbox; an analyst agent answers by running code in it and posts the answer and charts in a Slack thread; it waits for the reviewers, with the sandbox suspended; a question in the thread goes back to the agent; Approve, or seven days, ends the sandbox](docs/agent-review-slack.svg)
+
+A bookings file goes into a sandbox, and an analyst agent posts a first overview in a Slack channel. Reviewers then
+ask in the thread, for example "why did consulting go up in March?" or "leave the internal transfers out", and the
+agent answers each question by writing and running code on the data. Approve ends the review and deletes the sandbox.
+Purple steps use the sandbox, blue ones Slack. Why a sandbox:
+
+- **New code for every question, on finance data.** The model writes it; it runs isolated (gVisor) and without network,
+  so it cannot send the file anywhere. Only what the code prints reaches the model.
+- **Numbers from code, not from the model.** Every amount in an answer comes from code that ran on the data.
+- **The work stays while people read.** Data, scripts and intermediate results stay for the whole review; between
+  questions the sandbox is suspended to a snapshot and uses no CPU or memory.
+
+`hack/cluster-slot start ... --process review-slack --slack-channel <id>` starts it on a cluster with the `slack-tag`
+runtime ([`examples/bpmn/agent-review-slack.bpmn`](examples/bpmn/agent-review-slack.bpmn); the same review in
+Tasklist is [`agent-review-demo.bpmn`](examples/bpmn/agent-review-demo.bpmn)).
+
 ## Try it on kind
 
 You need bash 5, Docker with buildx, kind, kubectl, helm, Go 1.27, Java 21, Maven, jq, curl and envsubst, and a checkout of

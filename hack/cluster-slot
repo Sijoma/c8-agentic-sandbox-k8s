@@ -25,8 +25,9 @@
 #                            smoke (default): the sandbox connector alone (examples/bpmn/m3a-substrate-sandbox.bpmn),
 #                            waits for the result; review: the bookings review (examples/bpmn/agent-review-demo.bpmn)
 #                            on the demo or slack-tag runtime, started and left to the agent; review-slack: the
-#                            same review in a Slack channel (examples/bpmn/agent-review-slack.bpmn) on the slack-tag
-#                            runtime, with --slack-channel the ID of a channel the Slack app is a member of
+#                            review in a Slack channel, where reviewers ask the agent questions in a thread
+#                            (examples/bpmn/agent-review-slack.bpmn), on the slack-tag runtime, with --slack-channel the
+#                            ID of a channel the Slack app is a member of
 #   watch --cluster ID       the cluster's newest sandboxes and their state, every 3 seconds (Ctrl-C ends)
 # Options: --gateway NAMESPACE/SERVICE[:PORT] reaches the REST API through a port-forward instead of
 # CAMUNDA_REST_ADDRESS (start, and the slack-tag BPMNs); --images-tag TAG (this repository's images, default main);
@@ -400,13 +401,14 @@ start() {
     sed "s/type=\"io.camunda.agenticai:aiagent:subprocess:2\"/type=\"${agent_type}\"/" \
       "${root}/examples/bpmn/${definition}.bpmn" >"${work}/${definition}.bpmn"
     api_curl -X POST "${api}/v2/deployments" -F "resources=@${work}/${definition}.bpmn" \
-      -F "resources=@${root}/examples/bpmn/agent-review-form.form" >/dev/null
+      -F "resources=@${root}/examples/bpmn/agent-review-form.form" \
+      -F "resources=@${root}/examples/bpmn/slack-post-file.bpmn" >/dev/null
     document="$(api_curl -X POST "${api}/v2/documents" -F "file=@${root}/examples/data/bookings-2026h1.csv;type=text/csv")"
     jq -n --argjson d "${document}" --arg k "slot-$(date +%s)" \
       --arg p "Review our bookings for January to June 2026. What did we spend, on what, and where? Find anything to look at before closing the half year: errors, risks, unusual patterns. Give me a short report and a chart of spending by month." \
       --arg id "${definition}" --arg c "${slack_channel}" \
-      '{processDefinitionId: $id, variables: ({dataset: $d, userPrompt: $p, requestKey: $k}
-        + (if $c == "" then {} else {reviewChannel: $c, allowedUsers: []} end))}' >"${work}/start.json"
+      '{processDefinitionId: $id, variables: ({dataset: $d, requestKey: $k}
+        + (if $c == "" then {userPrompt: $p} else {reviewChannel: $c} end))}' >"${work}/start.json"
     instance="$(api_curl -X POST "${api}/v2/process-instances" -H 'Content-Type: application/json' \
       --data-binary @"${work}/start.json" | jq -r .processInstanceKey)"
     printf 'Review started: process instance %s on cluster %s\n' "${instance}" "${cluster}"

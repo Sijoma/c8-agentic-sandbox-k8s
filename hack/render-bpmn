@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Renders example processes to SVG for the README: examples/bpmn/<name>.bpmn to docs/<name>.svg, with bpmn-js in
+# headless Chrome. Processes: agent-review-slack. Needs node, npm and Chrome or Chromium (CHROME, or found on PATH or
+# in /Applications); installs the packages of hack/bpmn/package.json into a temporary directory.
+#
+# Usage: hack/render-bpmn
+set -Eeuo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+
+if [[ -z "${CHROME:-}" ]]; then
+  for c in google-chrome chromium chromium-browser "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; do
+    if command -v "${c}" >/dev/null 2>&1 || [[ -x "${c}" ]]; then CHROME="$(command -v "${c}" || printf '%s' "${c}")"; break; fi
+  done
+fi
+[[ -n "${CHROME:-}" ]] || { printf 'error: no Chrome or Chromium found; set CHROME\n' >&2; exit 1; }
+export CHROME
+
+cp "${root}/hack/bpmn/package.json" "${root}/hack/bpmn/render.html" "${root}/hack/bpmn/render.mjs" "${work}/"
+(cd "${work}" && npm install --silent --no-audit --no-fund >/dev/null)
+processes=(agent-review-slack)
+for name in "${processes[@]}"; do
+  cp "${root}/examples/bpmn/${name}.bpmn" "${work}/process.bpmn"
+  (cd "${work}" && node render.mjs "${root}/docs/${name}.svg")
+  printf 'docs/%s.svg\n' "${name}"
+done
