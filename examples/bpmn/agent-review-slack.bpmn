@@ -36,7 +36,7 @@
       <bpmn:outgoing>f1</bpmn:outgoing>
     </bpmn:startEvent>
     <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="open_sandbox" />
-    <bpmn:serviceTask id="open_sandbox" name="Put the bookings into a sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2">
+    <bpmn:serviceTask id="open_sandbox" name="Put the bookings into a sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2" zeebe:modelerTemplateIcon="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='1.5' y='1.5' width='15' height='15' rx='3' fill='%23ede9fe' stroke='%235b21b6' stroke-width='1.4' stroke-dasharray='2.6 1.6'/%3E%3Cpath d='M5 6.5l2.5 2.5L5 11.5' stroke='%235b21b6' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M9 12h4' stroke='%235b21b6' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E">
       <bpmn:documentation>Starts the review's sandbox on Agent Substrate (gVisor, no network) and copies the bookings file into it. The data stays there for the whole review; only what code prints leaves it.</bpmn:documentation>
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
@@ -110,7 +110,7 @@
       </bpmn:extensionElements>
       <bpmn:incoming>f3</bpmn:incoming>
       <bpmn:outgoing>f4</bpmn:outgoing>
-      <bpmn:serviceTask id="run_command" name="Run code in the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2">
+      <bpmn:serviceTask id="run_command" name="Run code in the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2" zeebe:modelerTemplateIcon="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='1.5' y='1.5' width='15' height='15' rx='3' fill='%23ede9fe' stroke='%235b21b6' stroke-width='1.4' stroke-dasharray='2.6 1.6'/%3E%3Cpath d='M5 6.5l2.5 2.5L5 11.5' stroke='%235b21b6' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M9 12h4' stroke='%235b21b6' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E">
         <bpmn:documentation>The agent's only tool: runs a shell command in the review's sandbox and returns exit code and output. Files persist between calls and between questions. Charts named in outputFiles come back as documents and are posted in the thread.</bpmn:documentation>
         <bpmn:extensionElements>
           <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
@@ -252,7 +252,7 @@
       </bpmn:timerEventDefinition>
     </bpmn:intermediateCatchEvent>
     <bpmn:sequenceFlow id="f_end_timeout" sourceRef="timeout" targetRef="close_sandbox" />
-    <bpmn:serviceTask id="close_sandbox" name="End the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2">
+    <bpmn:serviceTask id="close_sandbox" name="End the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2" zeebe:modelerTemplateIcon="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='1.5' y='1.5' width='15' height='15' rx='3' fill='%23ede9fe' stroke='%235b21b6' stroke-width='1.4' stroke-dasharray='2.6 1.6'/%3E%3Cpath d='M5 6.5l2.5 2.5L5 11.5' stroke='%235b21b6' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M9 12h4' stroke='%235b21b6' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E">
       <bpmn:documentation>Deletes the sandbox with the bookings, the scripts and the charts.</bpmn:documentation>
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
