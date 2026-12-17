@@ -36,20 +36,23 @@
       <bpmn:outgoing>f1</bpmn:outgoing>
     </bpmn:startEvent>
     <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="open_sandbox" />
-    <bpmn:serviceTask id="open_sandbox" name="Put the bookings into a sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+    <bpmn:serviceTask id="open_sandbox" name="Put the bookings into a sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2">
       <bpmn:documentation>Starts the review's sandbox on Agent Substrate (gVisor, no network) and copies the bookings file into it. The data stays there for the whole review; only what code prints leaves it.</bpmn:documentation>
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
         <zeebe:ioMapping>
-          <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, timeout: &quot;PT1M&quot;, command: &quot;wc -l &lt; data/bookings.csv &amp;&amp; head -n 3 data/bookings.csv&quot;, inputs: [{path: &quot;data/bookings.csv&quot;, document: dataset}]}" target="data.toolCall" />
-          <zeebe:output source="=staged.handle" target="sandboxHandle" />
-          <zeebe:output source="=staged.result.output" target="bookingsPreview" />
+          <zeebe:input source="exec" target="data.toolCall.operation" />
+          <zeebe:input source="=requestKey" target="data.toolCall.requestKey" />
+          <zeebe:input source="wc -l &lt; data/bookings.csv &amp;&amp; head -n 3 data/bookings.csv" target="data.toolCall.command" />
+          <zeebe:input source="=[{path: &quot;data/bookings.csv&quot;, document: dataset}]" target="data.toolCall.inputs" />
+          <zeebe:input source="PT1M" target="data.toolCall.timeout" />
         </zeebe:ioMapping>
         <zeebe:taskHeaders>
-          <zeebe:header key="resultVariable" value="staged" />
+          <zeebe:header key="resultExpression" value="={sandboxHandle: handle, bookingsPreview: result.output}" />
           <zeebe:header key="retryBackoff" value="PT10S" />
         </zeebe:taskHeaders>
         <zeebe:properties>
+          <zeebe:property name="sandboxOperation" value="exec" />
           <zeebe:property name="sandboxMode" value="standalone" />
         </zeebe:properties>
       </bpmn:extensionElements>
@@ -107,12 +110,16 @@
       </bpmn:extensionElements>
       <bpmn:incoming>f3</bpmn:incoming>
       <bpmn:outgoing>f4</bpmn:outgoing>
-      <bpmn:serviceTask id="run_command" name="Run code in the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:serviceTask id="run_command" name="Run code in the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2">
         <bpmn:documentation>The agent's only tool: runs a shell command in the review's sandbox and returns exit code and output. Files persist between calls and between questions. Charts named in outputFiles come back as documents and are posted in the thread.</bpmn:documentation>
         <bpmn:extensionElements>
           <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
           <zeebe:ioMapping>
-            <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, timeout: &quot;PT2M&quot;, command: fromAi(toolCall.command, &quot;The shell command to run, for example python3 analyse.py&quot;), outputs: (for p in split(fromAi(toolCall.outputFiles, &quot;Comma-separated paths of charts to post in the thread after the command, for example out/by_month.png; empty for none&quot;), &quot;,&quot;) return trim(p))[item != &quot;&quot;]}" target="data.toolCall" />
+            <zeebe:input source="exec" target="data.toolCall.operation" />
+            <zeebe:input source="=requestKey" target="data.toolCall.requestKey" />
+            <zeebe:input source="=fromAi(toolCall.command, &quot;The shell command to run, for example python3 analyse.py&quot;)" target="data.toolCall.command" />
+            <zeebe:input source="=(for p in split(fromAi(toolCall.outputFiles, &quot;Comma-separated paths of charts to post in the thread after the command, for example out/by_month.png; empty for none&quot;), &quot;,&quot;) return trim(p))[item != &quot;&quot;]" target="data.toolCall.outputs" />
+            <zeebe:input source="PT2M" target="data.toolCall.timeout" />
             <zeebe:output source="=toolCallResult" target="toolCallResult" />
             <zeebe:output source="=concatenate(charts, (if toolCallResult.result = null or toolCallResult.result.outputs = null then [] else toolCallResult.result.outputs[document != null].document))" target="charts" />
           </zeebe:ioMapping>
@@ -121,6 +128,7 @@
             <zeebe:header key="retryBackoff" value="PT10S" />
           </zeebe:taskHeaders>
           <zeebe:properties>
+            <zeebe:property name="sandboxOperation" value="exec" />
             <zeebe:property name="sandboxMode" value="standalone" />
           </zeebe:properties>
         </bpmn:extensionElements>
@@ -244,18 +252,19 @@
       </bpmn:timerEventDefinition>
     </bpmn:intermediateCatchEvent>
     <bpmn:sequenceFlow id="f_end_timeout" sourceRef="timeout" targetRef="close_sandbox" />
-    <bpmn:serviceTask id="close_sandbox" name="End the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+    <bpmn:serviceTask id="close_sandbox" name="End the sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2">
       <bpmn:documentation>Deletes the sandbox with the bookings, the scripts and the charts.</bpmn:documentation>
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
         <zeebe:ioMapping>
-          <zeebe:input source="={operation: &quot;terminate&quot;, handle: sandboxHandle}" target="data.toolCall" />
+          <zeebe:input source="terminate" target="data.toolCall.operation" />
+          <zeebe:input source="=sandboxHandle" target="data.toolCall.handle" />
         </zeebe:ioMapping>
         <zeebe:taskHeaders>
-          <zeebe:header key="resultVariable" value="terminated" />
           <zeebe:header key="retryBackoff" value="PT10S" />
         </zeebe:taskHeaders>
         <zeebe:properties>
+          <zeebe:property name="sandboxOperation" value="terminate" />
           <zeebe:property name="sandboxMode" value="standalone" />
         </zeebe:properties>
       </bpmn:extensionElements>

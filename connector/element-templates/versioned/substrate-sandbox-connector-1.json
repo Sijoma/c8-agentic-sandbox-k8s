@@ -1,0 +1,103 @@
+{
+  "$schema": "https://unpkg.com/@camunda/zeebe-element-templates-json-schema/resources/schema.json",
+  "name": "Substrate Sandbox",
+  "id": "io.camunda.connectors.agenticai.sandbox.substrate.v1",
+  "version": 1,
+  "description": "Runs commands in a sandbox on Agent Substrate (Camunda AI Agent sandbox protocol).",
+  "documentationRef": "https://github.com/Sijoma/c8-agentic-sandbox-k8s/blob/main/SPEC.md",
+  "category": { "id": "connectors", "name": "Connectors" },
+  "appliesTo": ["bpmn:Task"],
+  "elementType": { "value": "bpmn:ServiceTask" },
+  "groups": [
+    { "id": "mode", "label": "Mode" },
+    { "id": "call", "label": "Sandbox call" },
+    { "id": "output", "label": "Output mapping" },
+    { "id": "retries", "label": "Retries" }
+  ],
+  "properties": [
+    {
+      "type": "Hidden",
+      "value": "io.camunda:agenticai-sandbox-substrate:1",
+      "binding": { "type": "zeebe:taskDefinition", "property": "type" }
+    },
+    {
+      "id": "mode",
+      "label": "Mode",
+      "group": "mode",
+      "type": "Dropdown",
+      "value": "tool",
+      "choices": [
+        { "name": "AI Agent tool", "value": "tool" },
+        { "name": "Standalone", "value": "standalone" }
+      ],
+      "binding": { "type": "zeebe:property", "name": "sandboxMode" }
+    },
+    {
+      "type": "Hidden",
+      "value": "sandbox",
+      "binding": { "type": "zeebe:property", "name": "io.camunda.agenticai.gateway.type" },
+      "condition": { "property": "mode", "equals": "tool" }
+    },
+    {
+      "type": "Hidden",
+      "value": "=toolCall",
+      "binding": { "type": "zeebe:input", "name": "data.toolCall" },
+      "condition": { "property": "mode", "equals": "tool" }
+    },
+    {
+      "type": "Hidden",
+      "value": "toolCallResult",
+      "binding": { "type": "zeebe:taskHeader", "key": "resultVariable" },
+      "condition": { "property": "mode", "equals": "tool" }
+    },
+    {
+      "id": "standaloneToolCall",
+      "label": "Tool call",
+      "description": "A sandbox protocol toolCall. The default ends the sandbox of the agent: after an AI Agent Sub-process, turn on \"Include agent context\". Adjust the path if the agent's result variable is not \"agent\".",
+      "group": "call",
+      "type": "Text",
+      "feel": "required",
+      "value": "={operation: \"terminate\", handle: agent.context.properties.sandbox.handle}",
+      "binding": { "type": "zeebe:input", "name": "data.toolCall" },
+      "constraints": { "notEmpty": true },
+      "condition": { "property": "mode", "equals": "standalone" }
+    },
+    {
+      "id": "posture",
+      "label": "Network posture",
+      "description": "Where code in the sandbox may connect: the name of a posture the connector runtime defines (CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES). Empty means none: no network. A posture can put an API key into requests at the egress gateway; the sandbox never holds it.",
+      "group": "call",
+      "type": "String",
+      "optional": true,
+      "binding": { "type": "zeebe:input", "name": "data.posture" }
+    },
+    {
+      "id": "resultVariable",
+      "label": "Result variable",
+      "description": "Name of the variable that holds the sandbox result.",
+      "group": "output",
+      "type": "String",
+      "value": "sandboxResult",
+      "binding": { "type": "zeebe:taskHeader", "key": "resultVariable" },
+      "condition": { "property": "mode", "equals": "standalone" }
+    },
+    {
+      "id": "retryCount",
+      "label": "Retries",
+      "description": "Retries for transient Substrate failures, such as no worker with room.",
+      "group": "retries",
+      "type": "String",
+      "value": "3",
+      "binding": { "type": "zeebe:taskDefinition", "property": "retries" }
+    },
+    {
+      "id": "retryBackoff",
+      "label": "Retry backoff",
+      "description": "ISO 8601 duration to wait before a retry.",
+      "group": "retries",
+      "type": "Hidden",
+      "value": "PT10S",
+      "binding": { "type": "zeebe:taskHeader", "key": "retryBackoff" }
+    }
+  ]
+}

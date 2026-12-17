@@ -383,18 +383,21 @@ timeout MUST be longer than `PT4M` plus file transfers; the template sets `PT6M`
 | Template ID | `io.camunda.connectors.agenticai.sandbox.substrate.v1` |
 | Task type | `io.camunda:agenticai-sandbox-substrate:1` |
 | Extension property | `io.camunda.agenticai.gateway.type` = `sandbox`, in "AI Agent tool" mode only |
-| Modes | "AI Agent tool" and "Standalone" (terminate) |
+| Operations (version 2) | "Run a command" and "End the sandbox", each field an input of `data.toolCall` (`requestKey`, `command`, `inputs`, `outputs`, `timeout`; `handle`); "AI Agent tool" for the AI Agent's protocol |
 | Tool-mode input | `data.toolCall` = `=toolCall` |
 | Network posture | `data.posture`, a posture name; empty is `none` (7.2) |
-| Standalone input | `data.toolCall` = `={operation: "terminate", handle: agent.context.properties.sandbox.handle}` |
+| Standalone input (version 1) | `data.toolCall` = `={operation: "terminate", handle: agent.context.properties.sandbox.handle}` |
 | Result variable | `toolCallResult` in tool mode |
 | Job timeout | `PT6M` |
 | Retries | `3`, backoff `PT10S` |
 
 The terminate task after an AI Agent Sub-process needs "Include agent context" on, as the protocol states.
 
-Implemented in `connector/element-templates/substrate-sandbox-connector.json`, valid against the element template JSON
-schema. The "Standalone" mode takes any `toolCall` expression, which the M3a process uses for `exec` as well. An element
+Implemented in `connector/element-templates/substrate-sandbox-connector.json` (version 2; version 1 under `versioned/`),
+valid against the element template JSON schema. Version 2 is a form: an operation, the sandbox key (or, to end it, the
+handle), the command, files in and out, timeout, posture, and a result variable or expression. Inside an AI Agent
+sub-process the command is `fromAi(...)`, which makes the task a tool of the agent. Version 1's "Standalone" mode takes
+any `toolCall` expression, which the M3a process uses for `exec` as well. An element
 template cannot set the job timeout: the connector runtime's job worker sets it, so the runtime that hosts this
 connector must use at least `PT6M`.
 
