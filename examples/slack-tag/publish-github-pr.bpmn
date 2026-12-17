@@ -8,6 +8,8 @@
     prProposal: {owner, repo, baseBranch, branchName, commitMessage, prTitle, prBody, tree}
   Output variable:
     prUrl: string
+  GitHub refusing a step (HTTP 4xx, such as an existing branch) throws the BPMN error GITHUB_PUBLISH_REFUSED with
+  publishError {step, status, message}; the calling process tells the user. Other failures are retried.
 -->
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
                   xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
@@ -33,6 +35,7 @@
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
         <zeebe:taskHeaders>
           <zeebe:header key="resultExpression" value="={baseSha: response.body.object.sha}" />
+          <zeebe:header key="errorExpression" value="=if error.code != null and matches(error.code, &quot;^4[0-9][0-9]$&quot;) then bpmnError(&quot;GITHUB_PUBLISH_REFUSED&quot;, error.message, {publishError: {step: &quot;get the base branch&quot;, status: error.code, message: if error.variables.response.body.message != null then error.variables.response.body.message else error.message}}) else null" />
         </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="GET" target="method" />
@@ -53,6 +56,7 @@
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
         <zeebe:taskHeaders>
           <zeebe:header key="resultVariable" value="blobRes" />
+          <zeebe:header key="errorExpression" value="=if error.code != null and matches(error.code, &quot;^4[0-9][0-9]$&quot;) then bpmnError(&quot;GITHUB_PUBLISH_REFUSED&quot;, error.message, {publishError: {step: &quot;upload a file&quot;, status: error.code, message: if error.variables.response.body.message != null then error.variables.response.body.message else error.message}}) else null" />
         </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
@@ -79,6 +83,7 @@
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
         <zeebe:taskHeaders>
           <zeebe:header key="resultExpression" value="={newTreeSha: response.body.sha}" />
+          <zeebe:header key="errorExpression" value="=if error.code != null and matches(error.code, &quot;^4[0-9][0-9]$&quot;) then bpmnError(&quot;GITHUB_PUBLISH_REFUSED&quot;, error.message, {publishError: {step: &quot;create the tree&quot;, status: error.code, message: if error.variables.response.body.message != null then error.variables.response.body.message else error.message}}) else null" />
         </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
@@ -99,6 +104,7 @@
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
         <zeebe:taskHeaders>
           <zeebe:header key="resultExpression" value="={newCommitSha: response.body.sha}" />
+          <zeebe:header key="errorExpression" value="=if error.code != null and matches(error.code, &quot;^4[0-9][0-9]$&quot;) then bpmnError(&quot;GITHUB_PUBLISH_REFUSED&quot;, error.message, {publishError: {step: &quot;create the commit&quot;, status: error.code, message: if error.variables.response.body.message != null then error.variables.response.body.message else error.message}}) else null" />
         </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
@@ -117,6 +123,9 @@
     <bpmn:serviceTask id="gh_create_ref" name="GitHub: Create branch">
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="errorExpression" value="=if error.code != null and matches(error.code, &quot;^4[0-9][0-9]$&quot;) then bpmnError(&quot;GITHUB_PUBLISH_REFUSED&quot;, error.message, {publishError: {step: &quot;create the branch&quot;, status: error.code, message: if error.variables.response.body.message != null then error.variables.response.body.message else error.message}}) else null" />
+        </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />
           <zeebe:input source="=&quot;https://api.github.com/repos/&quot; + prProposal.owner + &quot;/&quot; + prProposal.repo + &quot;/git/refs&quot;" target="url" />
@@ -136,6 +145,7 @@
         <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
         <zeebe:taskHeaders>
           <zeebe:header key="resultExpression" value="={prUrl: response.body.html_url}" />
+          <zeebe:header key="errorExpression" value="=if error.code != null and matches(error.code, &quot;^4[0-9][0-9]$&quot;) then bpmnError(&quot;GITHUB_PUBLISH_REFUSED&quot;, error.message, {publishError: {step: &quot;open the pull request&quot;, status: error.code, message: if error.variables.response.body.message != null then error.variables.response.body.message else error.message}}) else null" />
         </zeebe:taskHeaders>
         <zeebe:ioMapping>
           <zeebe:input source="POST" target="method" />

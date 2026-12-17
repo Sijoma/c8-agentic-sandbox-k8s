@@ -25,12 +25,22 @@ A Claude Tag-style Slack coding bot orchestrated by **Camunda 8.10's AI Agent Ad
      sandbox (`git`, `rg`, `fd`, `jq`, Python 3.12 with `pandas`/`matplotlib`/`pytest`, Node.js, Go). Sessions and
      `/workspace` persist across Substrate's 30 s idle snapshot/hibernate cycle and resume in under a second on reply.
      `atenet-egress` injects the OpenRouter key (`pi-github-ro` posture); the sandbox never holds real credentials.
-   - `open_draft_pr` — calls `export-and-publish-pr.bpmn` → `publish-github-pr.bpmn` to export modified/added/deleted
-     text and binary files from the sandbox and open a GitHub **Draft PR** via GitHub's Git Data API (`GET ref` →
-     `POST blobs` → `POST trees` → `POST commits` → `POST refs` → `POST pulls`).
+   - `propose_pr` — exports the modified/added/deleted text and binary files of a repository in the sandbox as a pull
+     request proposal (`pendingPr`). It cannot open the pull request.
    - `list_accessible_repos` — lists all repositories installed on Camunda's GitHub App.
    - `read_github` — performs read-only GitHub REST API lookups (issues, PRs, repo metadata).
-3. **Native Camunda GitHub App auth:** All GitHub tasks use Camunda's built-in `createGithubAppInstallationToken`
+
+   The system prompt has the agent ask when a request does not say what to work on, explore a repository with one
+   `run_coding_agent` call rather than many `read_github` calls, and propose a change once. The model is GLM 5.3 Flash
+   with reasoning effort `low`, which kept each step near a second.
+3. **A person approves every pull request.** After the agent's answer, a new proposal is posted in the thread with
+   **Approve** and **Reject** buttons. Only a click on Approve by an allowlisted user (`allowedUsers`) opens it, through
+   `publish-github-pr.bpmn`, as a GitHub **Draft PR** via GitHub's Git Data API (`GET ref` → `POST blobs` →
+   `POST trees` → `POST commits` → `POST refs` → `POST pulls`); the message then shows the link. A click on Reject
+   discards it; a click on an older proposal changes nothing. If GitHub refuses a step, such as an existing branch, the
+   message says so instead of an incident. The agent learns the outcome with the next message in the thread. The
+   `socket-bridge` sends the click to the `slack-tag-approval` webhook (Slack app setting: interactivity).
+4. **Native Camunda GitHub App auth:** All GitHub tasks use Camunda's built-in `createGithubAppInstallationToken`
    function on `io.camunda:http-json:1` — short-lived installation tokens minted inside the Connectors runtime, never
    stored in Zeebe variables and never exposed to the sandbox.
 
@@ -59,6 +69,7 @@ directly to Camunda) and locally on `kind` (using the `socket-bridge` forwarder)
    SLACK_SIGNING_SECRET="..." \
    WEBHOOK_MENTION_URL="http://localhost:18080/inbound/slack-tag-mention" \
    WEBHOOK_REPLY_URL="http://localhost:18080/inbound/slack-tag-reply" \
+   WEBHOOK_APPROVAL_URL="http://localhost:18080/inbound/slack-tag-approval" \
    go run .
    ```
 
@@ -69,4 +80,5 @@ directly to Camunda) and locally on `kind` (using the `socket-bridge` forwarder)
 
 Skip `socket-bridge`: disable Socket Mode in your Slack App, point Slack's Events API Request URL at your Camunda
 Connectors ingress endpoints (`/inbound/slack-tag-mention`, `/inbound/slack-tag-reply`), and raise `memoryBytes` in
-`deploy/templates/dev-pi-v2.yaml` to `2147483648` (2 GiB).
+`deploy/templates/dev-pi-v2.yaml` to `2147483648` (2 GiB). The Approve and Reject buttons need the `socket-bridge`,
+which turns Slack's interaction payload into the JSON the `slack-tag-approval` webhook reads.
