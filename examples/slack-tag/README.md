@@ -13,6 +13,9 @@ A Claude Tag-style Slack coding bot orchestrated by **Camunda 8.10's AI Agent Ad
    thread whose session has ended starts a new session with a fresh sandbox, which reads the thread so far
    (`conversations.replies`) as context. Slack's redeliveries and the second event of a mention in a thread are dropped
    by message id. The `socket-bridge` keeps no session state, so restarting it changes nothing.
+   While the agent works, the thread shows it through Slack's agent session status (`agents.sessions.setStatus`:
+   `processing` on every turn, `active` after each answer, `closed` when the session ends; bot scope `chat:write`).
+   A status Slack cannot show is recorded as `slackStatus` and changes nothing else.
 2. **Hybrid Camunda AI Agent (`slack-tag.bpmn`):** Camunda's AI Agent (`io.camunda.agenticai:aiagent:subprocess:2`)
    orchestrates each thread turn with four first-class BPMN tools visible in Operate:
    - `run_coding_agent` — runs `pi` (`@mariozechner/pi-coding-agent`) inside an isolated `dev-pi-v1` gVisor Substrate
