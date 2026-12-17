@@ -16,6 +16,9 @@ A Claude Tag-style Slack coding bot orchestrated by **Camunda 8.10's AI Agent Ad
    While the agent works, the thread shows it through Slack's agent session status (`agents.sessions.setStatus`:
    `processing` on every turn, `active` after each answer, `closed` when the session ends; bot scope `chat:write`).
    A status Slack cannot show is recorded as `slackStatus` and changes nothing else.
+   The message that started a turn also gets a reaction while the agent works (`workingEmoji`, default
+   `hourglass_flowing_sand`; bot scope `reactions:write`), taken off when the answer is posted; the result is
+   `slackReaction`.
 2. **Hybrid Camunda AI Agent (`slack-tag.bpmn`):** Camunda's AI Agent (`io.camunda.agenticai:aiagent:subprocess:2`)
    orchestrates each thread turn with four first-class BPMN tools visible in Operate:
    - `run_coding_agent` — runs `pi` (`@mariozechner/pi-coding-agent`) inside an isolated `dev-pi-v2` gVisor Substrate
