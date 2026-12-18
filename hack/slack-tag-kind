@@ -4,7 +4,7 @@
 # 2. Creates/updates the dev-pi-v2 ActorTemplate in atespace c8-poc.
 # 3. Merges examples/slack-tag/posture-pi-github-ro.json into CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES
 #    on deploy/camunda-connectors and waits for rollout.
-# 4. Deploys slack-tag.bpmn, export-and-publish-pr.bpmn, and publish-github-pr.bpmn to Camunda 8.10.
+# 4. Deploys slack-tag.bpmn and publish-github-pr.bpmn to Camunda 8.10.
 #
 # Usage: hack/slack-tag-kind --kubeconfig PATH --context NAME [--image REF]
 
@@ -72,7 +72,6 @@ pf_pid=$!
 for _ in $(seq 1 30); do curl -fsS "${api}/v2/topology" >/dev/null 2>&1 && break; sleep 1; done
 curl -fsS -X POST "${api}/v2/deployments" \
   -F "resources=@${root}/examples/slack-tag/slack-tag.bpmn" \
-  -F "resources=@${root}/examples/slack-tag/export-and-publish-pr.bpmn" \
   -F "resources=@${root}/examples/slack-tag/publish-github-pr.bpmn" >/dev/null
 
 printf '\nDone! Next steps:\n'

@@ -328,13 +328,13 @@ attach() {
     kind_k -n "${slot}" rollout restart deploy/slack-socket-bridge >/dev/null
     kind_k -n "${slot}" rollout status deploy/slack-socket-bridge --timeout=180s
     say "Slack-tag processes"
-    for f in slack-tag export-and-publish-pr publish-github-pr; do
+    for f in slack-tag publish-github-pr; do
       sed "s/type=\"io.camunda.agenticai:aiagent:subprocess:2\"/type=\"${agent_type}\"/" \
         "${root}/examples/slack-tag/${f}.bpmn" >"${work}/${f}.bpmn"
     done
     api_init "${slot}"
     api_curl -X POST "${api}/v2/deployments" -F "resources=@${work}/slack-tag.bpmn" \
-      -F "resources=@${work}/export-and-publish-pr.bpmn" -F "resources=@${work}/publish-github-pr.bpmn" >/dev/null
+      -F "resources=@${work}/publish-github-pr.bpmn" >/dev/null
     printf 'deployed\n'
   fi
   printf '\nCluster %s has the sandbox in slot %s (%s runtime).\n' "${cluster}" "${slot}" "${runtime}"

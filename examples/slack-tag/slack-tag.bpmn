@@ -10,12 +10,15 @@
   3. Camunda AI Agent Ad-Hoc Subprocess (io.camunda.agenticai:aiagent:subprocess:2) orchestrates 4 BPMN tools:
      - run_coding_agent: runs pi inside an isolated dev-pi-v2 Substrate gVisor sandbox (posture: pi-github-ro; zero
        GitHub write credentials inside the sandbox; hibernates after 30 s idle).
-     - open_draft_pr: calls export-and-publish-pr -> publish-github-pr to export git changes (text + binary blobs) and
-       open a GitHub Draft PR using Camunda's built-in createGithubAppInstallationToken.
+     - propose_pr: exports the git changes (text + binary blobs) from the sandbox as a pull request proposal; it
+       cannot open the pull request.
      - list_accessible_repos & read_github: read GitHub via Camunda's GitHub App.
-  4. Post the AI Agent's responseText to the Slack thread.
-  5. Event-Based Gateway waits for either the next Slack thread reply (resuming the same agent context and hibernated
-     sandbox in <1 s) or an inactivity timer (PT24H; a suspended sandbox is only a snapshot, and the sandbox controller's 7-day lifetime bounds it) -> terminate sandbox (if created).
+  4. Post the AI Agent's responseText to the Slack thread; a new proposal follows with Approve and Reject buttons.
+  5. Event-Based Gateway waits for the next Slack thread reply or mention (resuming the same agent context and
+     hibernated sandbox in <1 s), a click on Approve or Reject (Approve by an allowlisted user opens the Draft PR via
+     publish-github-pr with Camunda's built-in createGithubAppInstallationToken), or an inactivity timer (PT24H; a
+     suspended sandbox is only a snapshot, and the sandbox controller's 7-day lifetime bounds it) -> terminate
+     sandbox (if created).
 -->
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
   xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
@@ -45,6 +48,12 @@
     </bpmn:extensionElements>
   </bpmn:message>
 
+  <bpmn:message id="msg_pr_decision" name="slack-tag-pr-decision">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=threadKey" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:error id="err_publish_refused" name="GitHub refused the pull request" errorCode="GITHUB_PUBLISH_REFUSED" />
   <bpmn:process id="slack-tag-agent" name="Slack-tag AI Agent (Camunda AI Agent + Substrate + GitHub)" isExecutable="true">
     <!-- 1. Trigger: a Slack app_mention via Camunda Inbound Webhook, as a message correlated by thread: one session per
          thread at a time. A mention in a thread whose session runs goes to that session (catch_mention); one in a thread
@@ -62,7 +71,7 @@
           <zeebe:property name="correlationKeyExpression" value="=request.body.event.channel + &quot;:&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts)" />
           <zeebe:property name="messageIdExpression" value="=request.body.event.channel + &quot;:&quot; + request.body.event.ts" />
           <zeebe:property name="messageTtl" value="PT1H" />
-          <zeebe:property name="resultExpression" value="={channel: request.body.event.channel, threadTs: if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts, threadKey: request.body.event.channel + &quot;:&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), sessionId: replace(request.body.event.channel + &quot;-&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), &quot;\\.&quot;, &quot;-&quot;), requestKey: &quot;slack-tag-&quot; + replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), promptText: request.body.event.text, senderUser: request.body.event.user, mentionTs: request.body.event.ts, turnTs: request.body.event.ts, workingEmoji: &quot;hourglass_flowing_sand&quot;, sandboxHandle: null, agent: null, allowedChannels: [], allowedUsers: []}" />
+          <zeebe:property name="resultExpression" value="={channel: request.body.event.channel, threadTs: if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts, threadKey: request.body.event.channel + &quot;:&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), sessionId: replace(request.body.event.channel + &quot;-&quot; + (if request.body.event.thread_ts != null then request.body.event.thread_ts else request.body.event.ts), &quot;\\.&quot;, &quot;-&quot;), requestKey: &quot;slack-tag-&quot; + replace(request.body.event.channel + &quot;-&quot; + request.body.event.ts, &quot;\\.&quot;, &quot;-&quot;), promptText: request.body.event.text, senderUser: request.body.event.user, mentionTs: request.body.event.ts, turnTs: request.body.event.ts, pendingPr: null, prFresh: false, prMessageTs: null, prNote: null, workingEmoji: &quot;hourglass_flowing_sand&quot;, sandboxHandle: null, agent: null, allowedChannels: [], allowedUsers: []}" />
         </zeebe:properties>
       </bpmn:extensionElements>
       <bpmn:outgoing>f_start_allowlist</bpmn:outgoing>
@@ -180,9 +189,9 @@
           <zeebe:input source="apiKey" target="provider.openai.backend.custom.authentication.type" />
           <zeebe:input source="{{secrets.OPENROUTER_API_KEY}}" target="provider.openai.backend.custom.authentication.apiKey" />
           <zeebe:input source="z-ai/glm-5.3-flash" target="provider.openai.model.model" />
-          <zeebe:input source="modelDefault" target="provider.openai.api.completions.effort" />
-          <zeebe:input source="=&quot;You are @camunda-tag, a coding assistant in Slack orchestrated by Camunda 8. You have four tools: 1) list_accessible_repos: lists every GitHub repository your GitHub App can access (call this whenever asked which repos you can access or to verify exact owner/repo/default_branch). 2) read_github: read-only GET requests against GitHub REST API (issues, PRs, comments, files). 3) run_coding_agent: runs pi inside an isolated gVisor Substrate sandbox (/workspace, persistent across turns) to clone public repos, read/edit files, generate assets, and run tests. The sandbox intentionally has NO GitHub write credentials. 4) open_draft_pr: exports the git changes from the sandbox and opens a real GitHub Draft Pull Request using Camunda's GitHub App. Whenever the user asks you to make a PR (or asks for a code change to be opened as a PR), first use run_coding_agent to clone/edit the repo in /workspace/&lt;repo&gt;, then IMMEDIATELY call open_draft_pr yourself with the exact repoDir, owner, repo, baseBranch, a unique branchName, commitMessage, prTitle, and prBody. Never tell the user you cannot open PRs or ask them to push manually. Reply concisely in Slack formatting and always include the live PR URL when you open one.&quot;" target="data.systemPrompt.prompt" />
-          <zeebe:input source="=promptText" target="data.userPrompt.prompt" />
+          <zeebe:input source="low" target="provider.openai.api.completions.effort" />
+          <zeebe:input source="=&quot;You are @camunda-tag, a coding assistant in Slack, orchestrated by Camunda 8. Your tools: list_accessible_repos lists the GitHub repositories you can access. read_github makes one read-only GitHub REST request; use it for a single lookup, such as an issue, a pull request or one file. run_coding_agent gives a task to pi, a coding agent in an isolated sandbox whose /workspace persists across turns: it clones repositories, searches and reads code, edits files and runs tests; the sandbox has no GitHub write access. propose_pr exports the changes of a repository in the sandbox as a pull request proposal; Camunda posts the proposal in the thread with Approve and Reject buttons, and only a person's Approve opens the draft pull request. You cannot open a pull request yourself. Rules: 1. Know the task before you act. If the message does not say what to work on, for example 'work on this' with no repository, issue, pull request or earlier context in this conversation, do not go looking for something: call no tool, ask one short question, and offer one or two concrete options if you can. 2. Change code only when asked to. To review, explain or answer a question, reply; do not propose a pull request. 3. To explore a repository, use one run_coding_agent call that clones, searches and reads in one go, not a series of read_github calls. 4. When a change is done and its tests pass, call propose_pr once, with a new branch name, and tell the user to approve or reject it with the buttons. Never call it twice for the same change. 5. Reply concisely in Slack mrkdwn.&quot;" target="data.systemPrompt.prompt" />
+          <zeebe:input source="=if prNote != null then prNote + &quot;  &quot; + promptText else promptText" target="data.userPrompt.prompt" />
           <zeebe:input source="=[]" target="data.userPrompt.documents" />
           <zeebe:input source="=if agent != null then agent.context else null" target="agentContext" />
           <zeebe:input source="in-process" target="data.memory.storage.type" />
@@ -195,6 +204,7 @@
           <zeebe:input source="=true" target="data.response.includeAgentContext" />
           <zeebe:input target="agent" />
           <zeebe:output source="=agent" target="agent" />
+          <zeebe:output source="=null" target="prNote" />
         </zeebe:ioMapping>
         <zeebe:taskHeaders>
           <zeebe:header key="elementTemplateVersion" value="1" />
@@ -230,27 +240,35 @@
         </bpmn:extensionElements>
       </bpmn:serviceTask>
 
-      <!-- Tool 2: Export git changes from sandbox & open GitHub Draft PR -->
-      <bpmn:callActivity id="open_draft_pr" name="open_draft_pr">
-        <bpmn:documentation>Exports changed/added/deleted text and binary files from the sandbox git repository and opens a GitHub Draft Pull Request via Camunda's GitHub App. Returns {ok, prUrl, draft, diffSummary}.</bpmn:documentation>
+      <!-- Tool 2: propose a pull request; a person approves it in Slack (the gate after the agent) -->
+      <bpmn:serviceTask id="propose_pr" name="propose_pr" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+        <bpmn:documentation>Proposes the changes of a git repository in the sandbox as a pull request: exports the changed, added and deleted files. It does not open the pull request: after your reply Camunda posts the proposal in the Slack thread with Approve and Reject buttons, and a person's Approve opens it as a draft. Returns {status, branchName, diffSummary} or {status: error, error}.</bpmn:documentation>
         <bpmn:extensionElements>
-          <zeebe:calledElement processId="export-and-publish-pr" propagateAllChildVariables="false" />
+          <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="2" />
           <zeebe:ioMapping>
-            <zeebe:input source="=requestKey" target="requestKey" />
-            <zeebe:input source="=sandboxHandle" target="sandboxHandle" />
-            <zeebe:input source="=fromAi(toolCall.repoDir, &quot;Absolute path of the cloned git repository in the sandbox, e.g. /workspace/c8-agentic-sandbox-k8s&quot;)" target="repoDir" />
-            <zeebe:input source="=fromAi(toolCall.owner, &quot;GitHub repository owner, e.g. Sijoma&quot;)" target="owner" />
-            <zeebe:input source="=fromAi(toolCall.repo, &quot;GitHub repository name, e.g. c8-agentic-sandbox-k8s&quot;)" target="repo" />
-            <zeebe:input source="=fromAi(toolCall.baseBranch, &quot;Target base branch, e.g. main&quot;)" target="baseBranch" />
-            <zeebe:input source="=fromAi(toolCall.branchName, &quot;Unique new branch name to create on GitHub, e.g. feat/add-icon&quot;)" target="branchName" />
-            <zeebe:input source="=fromAi(toolCall.commitMessage, &quot;Commit message for the PR commit&quot;)" target="commitMessage" />
+            <zeebe:input source="=fromAi(toolCall.repoDir, &quot;Absolute path of the cloned git repository in the sandbox, e.g. /workspace/REPO&quot;)" target="repoDir" />
+            <zeebe:input source="=fromAi(toolCall.owner, &quot;GitHub repository owner&quot;)" target="owner" />
+            <zeebe:input source="=fromAi(toolCall.repo, &quot;GitHub repository name&quot;)" target="repo" />
+            <zeebe:input source="=fromAi(toolCall.baseBranch, &quot;Base branch of the pull request, e.g. main&quot;)" target="baseBranch" />
+            <zeebe:input source="=fromAi(toolCall.branchName, &quot;New branch name for the pull request, not used before, e.g. fix/readme-typo&quot;)" target="branchName" />
+            <zeebe:input source="=fromAi(toolCall.commitMessage, &quot;Commit message&quot;)" target="commitMessage" />
             <zeebe:input source="=fromAi(toolCall.prTitle, &quot;Pull request title&quot;)" target="prTitle" />
             <zeebe:input source="=fromAi(toolCall.prBody, &quot;Pull request description in Markdown&quot;)" target="prBody" />
-            <zeebe:input source="=true" target="draft" />
-            <zeebe:output source="=prResult" target="toolCallResult" />
+            <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, handle: sandboxHandle, timeout: &quot;PT30S&quot;, command: &quot;export-pr-tree --repo-dir '&quot; + replace(repoDir, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --owner '&quot; + replace(owner, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --repo '&quot; + replace(repo, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --base-branch '&quot; + replace(baseBranch, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --branch-name '&quot; + replace(branchName, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --commit-message '&quot; + replace(commitMessage, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --pr-title '&quot; + replace(prTitle, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --pr-body '&quot; + replace(prBody, &quot;'&quot;, &quot;'\\''&quot;) + &quot;'&quot;}" target="data.toolCall" />
+            <zeebe:input source="pi-github-ro" target="data.posture" />
+            <zeebe:output source="={ok: exportResult.status = &quot;ok&quot; and exportResult.result.exitCode = 0, p: if ok then from json(exportResult.result.output) else null, proposed: p != null and p.hasPr = true, r: if proposed then {status: &quot;proposed&quot;, branchName: p.branchName, diffSummary: p.diffSummary, next: &quot;After your reply Camunda posts this proposal in the thread with Approve and Reject buttons; only a person's Approve opens the draft pull request. Tell the user to use the buttons. Do not call propose_pr again for this change.&quot;} else {status: &quot;error&quot;, error: if p != null and p.error != null then p.error else if p != null then &quot;there are no changes to propose&quot; else if exportResult.result != null and exportResult.result.output != null then exportResult.result.output else string(exportResult.status)}}.r" target="toolCallResult" />
+            <zeebe:output source="={ok: exportResult.status = &quot;ok&quot; and exportResult.result.exitCode = 0, p: if ok then from json(exportResult.result.output) else null, proposed: p != null and p.hasPr = true, r: if proposed then put(p, &quot;draft&quot;, true) else pendingPr}.r" target="pendingPr" />
+            <zeebe:output source="={ok: exportResult.status = &quot;ok&quot; and exportResult.result.exitCode = 0, p: if ok then from json(exportResult.result.output) else null, proposed: p != null and p.hasPr = true, r: if proposed then true else prFresh}.r" target="prFresh" />
           </zeebe:ioMapping>
+          <zeebe:taskHeaders>
+            <zeebe:header key="resultVariable" value="exportResult" />
+            <zeebe:header key="retryBackoff" value="PT5S" />
+          </zeebe:taskHeaders>
+          <zeebe:properties>
+            <zeebe:property name="sandboxMode" value="standalone" />
+          </zeebe:properties>
         </bpmn:extensionElements>
-      </bpmn:callActivity>
+      </bpmn:serviceTask>
 
       <!-- Tool 3: List GitHub repositories accessible to Camunda's GitHub App -->
       <bpmn:serviceTask id="list_accessible_repos" name="list_accessible_repos">
@@ -348,7 +366,41 @@
       <bpmn:outgoing>f_react_active</bpmn:outgoing>
     </bpmn:serviceTask>
 
-    <bpmn:sequenceFlow id="f_react_active" sourceRef="react_done" targetRef="status_active" />
+    <bpmn:sequenceFlow id="f_react_active" sourceRef="react_done" targetRef="gw_pr_proposed" />
+
+    <bpmn:exclusiveGateway id="gw_pr_proposed" name="Pull request proposed?" default="f_no_proposal">
+      <bpmn:incoming>f_react_active</bpmn:incoming>
+      <bpmn:outgoing>f_post_proposal</bpmn:outgoing>
+      <bpmn:outgoing>f_no_proposal</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="f_post_proposal" name="Yes" sourceRef="gw_pr_proposed" targetRef="post_pr_proposal">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=prFresh = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_no_proposal" name="No" sourceRef="gw_pr_proposed" targetRef="status_active" />
+
+    <bpmn:serviceTask id="post_pr_proposal" name="Slack: ask to approve the pull request">
+      <bpmn:documentation>The approval gate: only a click on Approve by an allowlisted user opens the pull request the agent proposed (pendingPr). The socket bridge sends the click to the slack-tag-approval webhook.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.postMessage" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json; charset=utf-8&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, thread_ts: threadTs, text: &quot;Pull request proposal: &quot; + pendingPr.prTitle, blocks: [{type: &quot;section&quot;, text: {type: &quot;mrkdwn&quot;, text: &quot;*Pull request proposal* for `&quot; + pendingPr.owner + &quot;/&quot; + pendingPr.repo + &quot;`, `&quot; + pendingPr.branchName + &quot;` into `&quot; + pendingPr.baseBranch + &quot;`\n*&quot; + pendingPr.prTitle + &quot;*\n```&quot; + (if string length(pendingPr.diffSummary) &gt; 2500 then substring(pendingPr.diffSummary, 1, 2500) + &quot;\n...&quot; else pendingPr.diffSummary) + &quot;```&quot;}}, {type: &quot;actions&quot;, elements: [{type: &quot;button&quot;, action_id: &quot;pr_approve&quot;, style: &quot;primary&quot;, text: {type: &quot;plain_text&quot;, text: &quot;Approve: open the draft PR&quot;}, value: &quot;approve|&quot; + pendingPr.branchName}, {type: &quot;button&quot;, action_id: &quot;pr_reject&quot;, style: &quot;danger&quot;, text: {type: &quot;plain_text&quot;, text: &quot;Reject&quot;}, value: &quot;reject|&quot; + pendingPr.branchName}]}]}" target="body" />
+          <zeebe:output source="=prPost.ts" target="prMessageTs" />
+          <zeebe:output source="=false" target="prFresh" />
+          <zeebe:output source="=prPost" target="prPost" />
+        </zeebe:ioMapping>
+        <zeebe:taskHeaders>
+          <zeebe:header key="resultExpression" value="={prPost: {ok: response.body.ok, ts: response.body.ts, error: response.body.error}}" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_post_proposal</bpmn:incoming>
+      <bpmn:outgoing>f_proposal_active</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_proposal_active" sourceRef="post_pr_proposal" targetRef="status_active" />
 
     <bpmn:serviceTask id="status_active" name="Slack: waiting for you">
       <bpmn:documentation>Slack agent session status (agents.sessions.setStatus, bot scope chat:write). Cosmetic: Slack answers ok false with HTTP 200 when it cannot show it, and the session goes on.</bpmn:documentation>
@@ -364,7 +416,11 @@
           <zeebe:header key="resultExpression" value="={slackStatus: {ok: response.body.ok, error: response.body.error}}" />
         </zeebe:taskHeaders>
       </bpmn:extensionElements>
-      <bpmn:incoming>f_react_active</bpmn:incoming>
+      <bpmn:incoming>f_no_proposal</bpmn:incoming>
+      <bpmn:incoming>f_proposal_active</bpmn:incoming>
+      <bpmn:incoming>f_opened_active</bpmn:incoming>
+      <bpmn:incoming>f_failed_active</bpmn:incoming>
+      <bpmn:incoming>f_rejected_active</bpmn:incoming>
       <bpmn:outgoing>f_active_wait</bpmn:outgoing>
     </bpmn:serviceTask>
 
@@ -373,9 +429,11 @@
     <!-- 4. Wait for next Slack thread reply (sandbox hibernates at 30 s idle, resumes in <1 s) or inactivity timeout -->
     <bpmn:eventBasedGateway id="gw_wait" name="Wait for reply or idle timeout">
       <bpmn:incoming>f_active_wait</bpmn:incoming>
+      <bpmn:incoming>f_decision_ignored</bpmn:incoming>
       <bpmn:outgoing>f_wait_reply</bpmn:outgoing>
       <bpmn:outgoing>f_wait_timer</bpmn:outgoing>
       <bpmn:outgoing>f_wait_mention</bpmn:outgoing>
+      <bpmn:outgoing>f_wait_decision</bpmn:outgoing>
     </bpmn:eventBasedGateway>
 
     <bpmn:sequenceFlow id="f_wait_mention" sourceRef="gw_wait" targetRef="catch_mention" />
@@ -417,6 +475,121 @@
     </bpmn:intermediateCatchEvent>
 
     <bpmn:sequenceFlow id="f_reply_loop" sourceRef="catch_slack_reply" targetRef="status_processing" />
+
+    <bpmn:sequenceFlow id="f_wait_decision" sourceRef="gw_wait" targetRef="catch_pr_decision" />
+
+    <!-- A click on Approve or Reject: the socket bridge posts {threadKey, user, decision} to this webhook -->
+    <bpmn:intermediateCatchEvent id="catch_pr_decision" name="Approve or Reject clicked">
+      <bpmn:extensionElements>
+        <zeebe:properties>
+          <zeebe:property name="inbound.type" value="io.camunda:webhook:1" />
+          <zeebe:property name="inbound.subtype" value="ConfigurableInboundWebhook" />
+          <zeebe:property name="inbound.context" value="slack-tag-approval" />
+          <zeebe:property name="inbound.shouldValidateHmac" value="disabled" />
+          <zeebe:property name="correlationKeyExpression" value="=request.body.threadKey" />
+          <zeebe:property name="activationCondition" value="=request.body.threadKey != null and request.body.decision != null" />
+          <zeebe:property name="resultExpression" value="={prDecision: request.body.decision, decisionUser: request.body.user}" />
+        </zeebe:properties>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_wait_decision</bpmn:incoming>
+      <bpmn:outgoing>f_decision_gw</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="med_catch_pr_decision" messageRef="msg_pr_decision" />
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:sequenceFlow id="f_decision_gw" sourceRef="catch_pr_decision" targetRef="gw_pr_decision" />
+
+    <bpmn:exclusiveGateway id="gw_pr_decision" name="Decision on the current proposal?" default="f_decision_ignored">
+      <bpmn:incoming>f_decision_gw</bpmn:incoming>
+      <bpmn:outgoing>f_approved</bpmn:outgoing>
+      <bpmn:outgoing>f_rejected</bpmn:outgoing>
+      <bpmn:outgoing>f_decision_ignored</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="f_approved" name="Approved" sourceRef="gw_pr_decision" targetRef="publish_pr">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=pendingPr != null and prDecision = "approve|" + pendingPr.branchName and (count(allowedUsers) = 0 or list contains(allowedUsers, decisionUser))</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_rejected" name="Rejected" sourceRef="gw_pr_decision" targetRef="pr_rejected">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=pendingPr != null and prDecision = "reject|" + pendingPr.branchName and (count(allowedUsers) = 0 or list contains(allowedUsers, decisionUser))</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_decision_ignored" name="Stale or not allowed" sourceRef="gw_pr_decision" targetRef="gw_wait" />
+
+    <bpmn:callActivity id="publish_pr" name="Open the draft pull request">
+      <bpmn:documentation>Pushes the approved proposal as a branch and opens a draft pull request with Camunda's GitHub App (publish-github-pr). The sandbox never holds GitHub write credentials.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:calledElement processId="publish-github-pr" propagateAllChildVariables="false" />
+        <zeebe:ioMapping>
+          <zeebe:input source="=pendingPr" target="prProposal" />
+          <zeebe:output source="=prUrl" target="prUrl" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_approved</bpmn:incoming>
+      <bpmn:outgoing>f_published</bpmn:outgoing>
+    </bpmn:callActivity>
+
+    <!-- GitHub refusing a step (4xx, such as an existing branch) is told in Slack, not left as an incident -->
+    <bpmn:boundaryEvent id="publish_refused" name="GitHub refused" attachedToRef="publish_pr">
+      <bpmn:extensionElements>
+        <zeebe:ioMapping>
+          <zeebe:output source="=publishError" target="publishError" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f_publish_refused</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="red_publish_refused" errorRef="err_publish_refused" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:sequenceFlow id="f_published" sourceRef="publish_pr" targetRef="pr_opened" />
+    <bpmn:serviceTask id="pr_opened" name="Slack: pull request opened">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.update" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json; charset=utf-8&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, ts: prMessageTs, text: &quot;Draft pull request opened, approved by &lt;@&quot; + decisionUser + &quot;&gt;: &quot; + prUrl, blocks: [{type: &quot;section&quot;, text: {type: &quot;mrkdwn&quot;, text: &quot;Draft pull request opened, approved by &lt;@&quot; + decisionUser + &quot;&gt;: &quot; + prUrl}}]}" target="body" />
+          <zeebe:output source="=&quot;(The user approved your pull request proposal &quot; + pendingPr.branchName + &quot;; the draft pull request is open: &quot; + prUrl + &quot;)&quot;" target="prNote" />
+          <zeebe:output source="=null" target="pendingPr" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_published</bpmn:incoming>
+      <bpmn:outgoing>f_opened_active</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_opened_active" sourceRef="pr_opened" targetRef="status_active" />
+    <bpmn:sequenceFlow id="f_publish_refused" sourceRef="publish_refused" targetRef="pr_failed" />
+    <bpmn:serviceTask id="pr_failed" name="Slack: pull request failed">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.update" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json; charset=utf-8&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, ts: prMessageTs, text: &quot;Could not open the pull request: GitHub answered &quot; + string(publishError.status) + &quot; at &quot; + publishError.step + &quot;: &quot; + publishError.message + &quot;. Ask me to propose it again, for example with another branch name.&quot;, blocks: [{type: &quot;section&quot;, text: {type: &quot;mrkdwn&quot;, text: &quot;Could not open the pull request: GitHub answered &quot; + string(publishError.status) + &quot; at &quot; + publishError.step + &quot;: &quot; + publishError.message + &quot;. Ask me to propose it again, for example with another branch name.&quot;}}]}" target="body" />
+          <zeebe:output source="=&quot;(Opening your pull request proposal &quot; + pendingPr.branchName + &quot; failed: &quot; + publishError.message + &quot;. Do not propose it again unless the user asks you to; then use a new branch name.)&quot;" target="prNote" />
+          <zeebe:output source="=null" target="pendingPr" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_publish_refused</bpmn:incoming>
+      <bpmn:outgoing>f_failed_active</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_failed_active" sourceRef="pr_failed" targetRef="status_active" />
+    <bpmn:serviceTask id="pr_rejected" name="Slack: proposal rejected">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="io.camunda:http-json:1" retries="3" />
+        <zeebe:ioMapping>
+          <zeebe:input source="POST" target="method" />
+          <zeebe:input source="https://slack.com/api/chat.update" target="url" />
+          <zeebe:input source="={&quot;Authorization&quot;: &quot;Bearer {{secrets.SLACK_BOT_TOKEN}}&quot;, &quot;Content-Type&quot;: &quot;application/json; charset=utf-8&quot;}" target="headers" />
+          <zeebe:input source="={channel: channel, ts: prMessageTs, text: &quot;Pull request proposal `&quot; + pendingPr.branchName + &quot;` rejected by &lt;@&quot; + decisionUser + &quot;&gt;.&quot;, blocks: [{type: &quot;section&quot;, text: {type: &quot;mrkdwn&quot;, text: &quot;Pull request proposal `&quot; + pendingPr.branchName + &quot;` rejected by &lt;@&quot; + decisionUser + &quot;&gt;.&quot;}}]}" target="body" />
+          <zeebe:output source="=&quot;(The user rejected your pull request proposal &quot; + pendingPr.branchName + &quot;.)&quot;" target="prNote" />
+          <zeebe:output source="=null" target="pendingPr" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f_rejected</bpmn:incoming>
+      <bpmn:outgoing>f_rejected_active</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="f_rejected_active" sourceRef="pr_rejected" targetRef="status_active" />
 
     <bpmn:sequenceFlow id="f_wait_timer" sourceRef="gw_wait" targetRef="catch_idle_timer" />
 
@@ -495,9 +668,9 @@ Zero secrets • Hibernates after 30s idle</bpmn:text>
 
     <bpmn:textAnnotation id="note_github">
       <bpmn:text>GitHub App auth stays in Camunda
-Sandbox can never push directly</bpmn:text>
+Sandbox can never push; a person approves each PR</bpmn:text>
     </bpmn:textAnnotation>
-    <bpmn:association id="assoc_github" sourceRef="open_draft_pr" targetRef="note_github" />
+    <bpmn:association id="assoc_github" sourceRef="propose_pr" targetRef="note_github" />
   </bpmn:process>
 
   <bpmndi:BPMNDiagram id="diagram">
@@ -526,7 +699,7 @@ Sandbox can never push directly</bpmn:text>
       </bpmndi:BPMNShape>
 
       <!-- Top-right: GitHub Draft PR Call Activity (emerald) -->
-      <bpmndi:BPMNShape id="open_draft_pr_di" bpmnElement="open_draft_pr" bioc:stroke="#205022" bioc:fill="#c8e6c9" color:background-color="#c8e6c9" color:border-color="#205022">
+      <bpmndi:BPMNShape id="propose_pr_di" bpmnElement="propose_pr" bioc:stroke="#205022" bioc:fill="#c8e6c9" color:background-color="#c8e6c9" color:border-color="#205022">
         <dc:Bounds x="1025" y="150" width="155" height="80" />
       </bpmndi:BPMNShape>
 
@@ -553,24 +726,24 @@ Sandbox can never push directly</bpmn:text>
         <dc:Bounds x="1280" y="210" width="130" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="gw_wait_di" bpmnElement="gw_wait" bioc:stroke="#455a64" bioc:fill="#eceff1" color:background-color="#eceff1" color:border-color="#455a64">
-        <dc:Bounds x="1735" y="225" width="50" height="50" />
+        <dc:Bounds x="1975" y="225" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="catch_slack_reply_di" bpmnElement="catch_slack_reply" bioc:stroke="#5b176d" bioc:fill="#e1bee7" color:background-color="#e1bee7" color:border-color="#5b176d">
-        <dc:Bounds x="1742" y="72" width="36" height="36" />
+        <dc:Bounds x="1982" y="72" width="36" height="36" />
       </bpmndi:BPMNShape>
 
       <!-- Idle cleanup (slate + amber terminate) -->
       <bpmndi:BPMNShape id="catch_idle_timer_di" bpmnElement="catch_idle_timer" bioc:stroke="#455a64" bioc:fill="#eceff1" color:background-color="#eceff1" color:border-color="#455a64">
-        <dc:Bounds x="1842" y="232" width="36" height="36" />
+        <dc:Bounds x="2082" y="232" width="36" height="36" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="gw_has_sandbox_di" bpmnElement="gw_has_sandbox" isMarkerVisible="true" bioc:stroke="#455a64" bioc:fill="#eceff1" color:background-color="#eceff1" color:border-color="#455a64">
-        <dc:Bounds x="1925" y="225" width="50" height="50" />
+        <dc:Bounds x="2165" y="225" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="terminate_sandbox_di" bpmnElement="terminate_sandbox" bioc:stroke="#6b3c00" bioc:fill="#ffe0b2" color:background-color="#ffe0b2" color:border-color="#6b3c00">
-        <dc:Bounds x="2030" y="210" width="130" height="80" />
+        <dc:Bounds x="2270" y="210" width="130" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="end_session_di" bpmnElement="end_session" bioc:stroke="#455a64" bioc:fill="#cfd8dc" color:background-color="#cfd8dc" color:border-color="#455a64">
-        <dc:Bounds x="2352" y="232" width="36" height="36" />
+        <dc:Bounds x="2592" y="232" width="36" height="36" />
       </bpmndi:BPMNShape>
 
       <!-- Sequence flows -->
@@ -585,25 +758,25 @@ Sandbox can never push directly</bpmn:text>
         <di:waypoint x="1410" y="250" />
         <di:waypoint x="1440" y="250" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_wait_reply_di" bpmnElement="f_wait_reply"><di:waypoint x="1760" y="225" /><di:waypoint x="1760" y="108" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_reply_di" bpmnElement="f_wait_reply"><di:waypoint x="2000" y="225" /><di:waypoint x="2000" y="108" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_reply_loop_di" bpmnElement="f_reply_loop">
-        <di:waypoint x="1742" y="90" />
+        <di:waypoint x="1982" y="90" />
         <di:waypoint x="590" y="90" />
         <di:waypoint x="590" y="210" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_wait_timer_di" bpmnElement="f_wait_timer"><di:waypoint x="1785" y="250" /><di:waypoint x="1842" y="250" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_timer_gw_di" bpmnElement="f_timer_gw"><di:waypoint x="1878" y="250" /><di:waypoint x="1925" y="250" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="f_do_terminate_di" bpmnElement="f_do_terminate"><di:waypoint x="1975" y="250" /><di:waypoint x="2030" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_timer_di" bpmnElement="f_wait_timer"><di:waypoint x="2025" y="250" /><di:waypoint x="2082" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_timer_gw_di" bpmnElement="f_timer_gw"><di:waypoint x="2118" y="250" /><di:waypoint x="2165" y="250" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_do_terminate_di" bpmnElement="f_do_terminate"><di:waypoint x="2215" y="250" /><di:waypoint x="2270" y="250" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_no_sandbox_di" bpmnElement="f_no_sandbox">
-        <di:waypoint x="1950" y="275" />
-        <di:waypoint x="1950" y="340" />
-        <di:waypoint x="2255" y="340" />
-        <di:waypoint x="2255" y="290" />
-        <bpmndi:BPMNLabel><dc:Bounds x="2092" y="322" width="16" height="14" /></bpmndi:BPMNLabel>
+        <di:waypoint x="2190" y="275" />
+        <di:waypoint x="2190" y="340" />
+        <di:waypoint x="2495" y="340" />
+        <di:waypoint x="2495" y="290" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2332" y="322" width="16" height="14" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_end_di" bpmnElement="f_end">
-        <di:waypoint x="2160" y="250" />
-        <di:waypoint x="2200" y="250" />
+        <di:waypoint x="2400" y="250" />
+        <di:waypoint x="2440" y="250" />
       </bpmndi:BPMNEdge>
 
       <!-- Annotation associations (routed cleanly around lower tools) -->
@@ -617,8 +790,8 @@ Sandbox can never push directly</bpmn:text>
         <dc:Bounds x="355" y="320" width="120" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="catch_mention_di" bpmnElement="catch_mention">
-        <dc:Bounds x="1742" y="372" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="1786" y="377" width="76" height="27" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="1982" y="372" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2026" y="377" width="76" height="27" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="f_thread_new_di" bpmnElement="f_thread_new">
         <di:waypoint x="320" y="250" />
@@ -637,12 +810,12 @@ Sandbox can never push directly</bpmn:text>
         <di:waypoint x="590" y="290" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_wait_mention_di" bpmnElement="f_wait_mention">
-        <di:waypoint x="1760" y="275" />
-        <di:waypoint x="1760" y="372" />
+        <di:waypoint x="2000" y="275" />
+        <di:waypoint x="2000" y="372" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_mention_loop_di" bpmnElement="f_mention_loop">
-        <di:waypoint x="1760" y="408" />
-        <di:waypoint x="1760" y="508" />
+        <di:waypoint x="2000" y="408" />
+        <di:waypoint x="2000" y="508" />
         <di:waypoint x="615" y="508" />
         <di:waypoint x="615" y="290" />
       </bpmndi:BPMNEdge>
@@ -651,21 +824,21 @@ Sandbox can never push directly</bpmn:text>
         <di:waypoint x="670" y="250" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_active_wait_di" bpmnElement="f_active_wait">
-        <di:waypoint x="1690" y="250" />
-        <di:waypoint x="1735" y="250" />
+        <di:waypoint x="1930" y="250" />
+        <di:waypoint x="1975" y="250" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="f_closed_end_di" bpmnElement="f_closed_end">
-        <di:waypoint x="2310" y="250" />
-        <di:waypoint x="2352" y="250" />
+        <di:waypoint x="2550" y="250" />
+        <di:waypoint x="2592" y="250" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNShape id="status_processing_di" bpmnElement="status_processing" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2">
         <dc:Bounds x="540" y="210" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="status_active_di" bpmnElement="status_active" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2">
-        <dc:Bounds x="1570" y="210" width="120" height="80" />
+        <dc:Bounds x="1810" y="210" width="120" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="status_closed_di" bpmnElement="status_closed" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2">
-        <dc:Bounds x="2200" y="210" width="110" height="80" />
+        <dc:Bounds x="2440" y="210" width="110" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="read_github_refused_di" bpmnElement="read_github_refused">
         <dc:Bounds x="1084" y="337" width="36" height="36" />
@@ -692,6 +865,102 @@ Sandbox can never push directly</bpmn:text>
       <bpmndi:BPMNShape id="react_done_di" bpmnElement="react_done" bioc:stroke="#1971c2" bioc:fill="#e7f5ff" color:background-color="#e7f5ff" color:border-color="#1971c2">
         <dc:Bounds x="1440" y="210" width="100" height="80" />
       </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_pr_proposed_di" bpmnElement="gw_pr_proposed" isMarkerVisible="true">
+        <dc:Bounds x="1570" y="225" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="post_pr_proposal_di" bpmnElement="post_pr_proposal">
+        <dc:Bounds x="1660" y="210" width="110" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="catch_pr_decision_di" bpmnElement="catch_pr_decision">
+        <dc:Bounds x="2082" y="372" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="gw_pr_decision_di" bpmnElement="gw_pr_decision" isMarkerVisible="true">
+        <dc:Bounds x="2160" y="365" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="publish_pr_di" bpmnElement="publish_pr">
+        <dc:Bounds x="2250" y="350" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="publish_refused_di" bpmnElement="publish_refused">
+        <dc:Bounds x="2292" y="412" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="pr_opened_di" bpmnElement="pr_opened">
+        <dc:Bounds x="2420" y="350" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="pr_failed_di" bpmnElement="pr_failed">
+        <dc:Bounds x="2420" y="470" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="pr_rejected_di" bpmnElement="pr_rejected">
+        <dc:Bounds x="2250" y="590" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="f_post_proposal_di" bpmnElement="f_post_proposal">
+        <di:waypoint x="1620" y="250" />
+        <di:waypoint x="1660" y="250" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_proposal_active_di" bpmnElement="f_proposal_active">
+        <di:waypoint x="1770" y="250" />
+        <di:waypoint x="1810" y="250" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_no_proposal_di" bpmnElement="f_no_proposal">
+        <di:waypoint x="1595" y="275" />
+        <di:waypoint x="1595" y="320" />
+        <di:waypoint x="1850" y="320" />
+        <di:waypoint x="1850" y="290" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_wait_decision_di" bpmnElement="f_wait_decision">
+        <di:waypoint x="2000" y="275" />
+        <di:waypoint x="2000" y="330" />
+        <di:waypoint x="2100" y="330" />
+        <di:waypoint x="2100" y="372" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_decision_gw_di" bpmnElement="f_decision_gw">
+        <di:waypoint x="2118" y="390" />
+        <di:waypoint x="2160" y="390" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_approved_di" bpmnElement="f_approved">
+        <di:waypoint x="2210" y="390" />
+        <di:waypoint x="2250" y="390" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_published_di" bpmnElement="f_published">
+        <di:waypoint x="2370" y="390" />
+        <di:waypoint x="2420" y="390" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_publish_refused_di" bpmnElement="f_publish_refused">
+        <di:waypoint x="2310" y="448" />
+        <di:waypoint x="2310" y="510" />
+        <di:waypoint x="2420" y="510" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_rejected_di" bpmnElement="f_rejected">
+        <di:waypoint x="2185" y="415" />
+        <di:waypoint x="2185" y="630" />
+        <di:waypoint x="2250" y="630" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_decision_ignored_di" bpmnElement="f_decision_ignored">
+        <di:waypoint x="2185" y="365" />
+        <di:waypoint x="2185" y="340" />
+        <di:waypoint x="2020" y="340" />
+        <di:waypoint x="2020" y="268" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_opened_active_di" bpmnElement="f_opened_active">
+        <di:waypoint x="2540" y="390" />
+        <di:waypoint x="2580" y="390" />
+        <di:waypoint x="2580" y="700" />
+        <di:waypoint x="1890" y="700" />
+        <di:waypoint x="1890" y="290" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_failed_active_di" bpmnElement="f_failed_active">
+        <di:waypoint x="2540" y="510" />
+        <di:waypoint x="2580" y="510" />
+        <di:waypoint x="2580" y="700" />
+        <di:waypoint x="1890" y="700" />
+        <di:waypoint x="1890" y="290" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="f_rejected_active_di" bpmnElement="f_rejected_active">
+        <di:waypoint x="2370" y="630" />
+        <di:waypoint x="2580" y="630" />
+        <di:waypoint x="2580" y="700" />
+        <di:waypoint x="1890" y="700" />
+        <di:waypoint x="1890" y="290" />
+      </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>
