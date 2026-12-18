@@ -21,10 +21,13 @@
 #   detach --cluster ID      deletes the slot's runtime, sandboxes, templates, atespace and namespace. The client stays:
 #                            revoke it where it was made.
 #   list                     the slots, their clusters and runtimes
-#   start --cluster ID [--process smoke|review]
+#   start --cluster ID [--process smoke|review|review-slack] [--slack-channel ID]
 #                            smoke (default): the sandbox connector alone (examples/bpmn/m3a-substrate-sandbox.bpmn),
 #                            waits for the result; review: the bookings review (examples/bpmn/agent-review-demo.bpmn)
-#                            on the demo or slack-tag runtime, started and left to the agent
+#                            on the demo or slack-tag runtime, started and left to the agent; review-slack: the
+#                            review in a Slack channel, where reviewers ask the agent questions in a thread
+#                            (examples/bpmn/agent-review-slack.bpmn), on the slack-tag runtime, with --slack-channel the
+#                            ID of a channel the Slack app is a member of
 #   watch --cluster ID       the cluster's newest sandboxes and their state, every 3 seconds (Ctrl-C ends)
 # Options: --gateway NAMESPACE/SERVICE[:PORT] reaches the REST API through a port-forward instead of
 # CAMUNDA_REST_ADDRESS (start, and the slack-tag BPMNs); --images-tag TAG (this repository's images, default main);
@@ -44,6 +47,7 @@ runtime="sandbox"
 secrets_file=""
 add_to_router=false
 process="smoke"
+slack_channel=""
 gateway=""
 images_tag="main"
 connectors_image=""
@@ -61,6 +65,7 @@ while (($#)); do
     --secrets-file) secrets_file="$2"; shift 2 ;;
     --add-to-router) add_to_router=true; shift ;;
     --process) process="$2"; shift 2 ;;
+    --slack-channel) slack_channel="$2"; shift 2 ;;
     --gateway) gateway="$2"; shift 2 ;;
     --images-tag) images_tag="$2"; shift 2 ;;
     --connectors-image) connectors_image="$2"; shift 2 ;;
@@ -80,7 +85,7 @@ esac
 [[ -n "${KUBECONFIG_FILE}" && -n "${KUBE_CONTEXT}" ]] ||
   { printf 'error: --kubeconfig and --context are required\n' >&2; exit 2; }
 case "${runtime}" in sandbox | demo | slack-tag) ;; *) printf 'error: unknown runtime %s\n' "${runtime}" >&2; exit 2 ;; esac
-case "${process}" in smoke | review) ;; *) printf 'error: unknown process %s\n' "${process}" >&2; exit 2 ;; esac
+case "${process}" in smoke | review | review-slack) ;; *) printf 'error: unknown process %s\n' "${process}" >&2; exit 2 ;; esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=hack/lib/kind.sh
@@ -198,6 +203,36 @@ api_init() {
 }
 api_curl() { curl -fsS -H @"${work}/auth-header" "$@"; }
 
+# The image of a sandbox template of this repository.
+template_image() {
+  case "$1" in
+    py312-data-*) printf 'sandbox-py312-data' ;;
+    dev-pi-*) printf 'sandbox-dev-pi' ;;
+    *) printf 'error: no image known for template %s\n' "$1" >&2; exit 1 ;;
+  esac
+}
+
+# Registers a sandbox template in the slot's atespace unless it is there, and waits for its golden snapshot.
+# Arguments: slot, template, image name, memory in bytes (empty: the template's), image reference (empty: pinned main).
+ensure_template() {
+  local slot="$1" template="$2" image_name="$3" memory="$4" image="$5" golden=""
+  say "Template ${template}"
+  if ! kind_ate get actor-template "${template}" -a "${slot}" >/dev/null 2>&1; then
+    [[ -n "${image}" ]] || image="$(pin_digest "${images}/${image_name}:${images_tag}")"
+    # shellcheck disable=SC2016 # envsubst takes the variable name literally
+    SANDBOX_IMAGE="${image}" envsubst '${SANDBOX_IMAGE}' <"${root}/deploy/templates/${template}.yaml" |
+      sed -e "s/^  atespace: c8-poc$/  atespace: ${slot}/" \
+        ${memory:+-e "s/memoryBytes: [0-9]*/memoryBytes: ${memory}/"} | kind_ate create actor-template -f - >/dev/null
+  fi
+  for _ in $(seq 1 60); do
+    golden="$(kind_ate get actor-template "${template}" -a "${slot}" -o json 2>/dev/null |
+      jq -r '.status.goldenSnapshotStatus.goldenTag.name // empty')"
+    [[ -n "${golden}" ]] && break
+    sleep 10
+  done
+  printf 'golden snapshot: %s\n' "${golden:-NOT READY}"
+}
+
 attach() {
   need_cluster
   [[ -n "${client_env_file}" && -f "${client_env_file}" ]] ||
@@ -241,22 +276,14 @@ attach() {
     # dev-pi-v2 is sized for kind; a coding agent needs 2 GiB on a cloud cluster.
     slack-tag) template=dev-pi-v2 image_name=sandbox-dev-pi runtime_image="${camunda_connectors_bundle}" memory=2147483648 ;;
   esac
-  say "Template ${template}"
-  if ! kind_ate get actor-template "${template}" -a "${slot}" >/dev/null 2>&1; then
-    [[ -n "${sandbox_image}" ]] || sandbox_image="$(pin_digest "${images}/${image_name}:${images_tag}")"
-    # shellcheck disable=SC2016 # envsubst takes the variable name literally
-    SANDBOX_IMAGE="${sandbox_image}" envsubst '${SANDBOX_IMAGE}' <"${root}/deploy/templates/${template}.yaml" |
-      sed -e "s/^  atespace: c8-poc$/  atespace: ${slot}/" \
-        ${memory:+-e "s/memoryBytes: [0-9]*/memoryBytes: ${memory}/"} | kind_ate create actor-template -f - >/dev/null
-  fi
-  local golden=""
-  for _ in $(seq 1 60); do
-    golden="$(kind_ate get actor-template "${template}" -a "${slot}" -o json 2>/dev/null |
-      jq -r '.status.goldenSnapshotStatus.goldenTag.name // empty')"
-    [[ -n "${golden}" ]] && break
-    sleep 10
+  # The runtime's default template, then the templates of the sandbox environments (deploy/slots/environments.json)
+  # that differ from it, so that a model can pick an environment by name on any slot.
+  ensure_template "${slot}" "${template}" "${image_name}" "${memory}" "${sandbox_image}"
+  local extra
+  for extra in $(jq -r '.[].template // empty' "${root}/deploy/slots/environments.json" | sort -u); do
+    [[ "${extra}" == "${template}" ]] && continue
+    ensure_template "${slot}" "${extra}" "$(template_image "${extra}")" "" ""
   done
-  printf 'golden snapshot: %s\n' "${golden:-NOT READY}"
 
   say "The cluster's client and the runtime's secrets"
   kind_k -n "${slot}" create secret generic camunda-client --from-env-file="${client_env_file}" \
@@ -305,12 +332,17 @@ attach() {
 
   say "Connectors runtime and sandbox controller"
   grep -v '^#' "${root}/deploy/slots/connectors-${runtime}.env" >"${work}/connectors.env"
+  # The sandbox environments a model can name (the element template's "Sandbox environment", a posture each): the
+  # shared ones, and for slack-tag its coding agent's, whose model key is in the slot's egress namespace.
+  cp "${root}/deploy/slots/environments.json" "${work}/postures.json"
   if [[ "${runtime}" == slack-tag ]]; then
     credential_policy add "${slot}"
     jq -c --arg ns "${slot}-egress" \
       '."pi-github-ro".rules[0].credential = "ate-secret://k8s.io/default/\($ns)/openrouter/api-key"' \
-      "${root}/examples/slack-tag/posture-pi-github-ro.json" | sed 's/^/CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES=/' >>"${work}/connectors.env"
+      "${root}/examples/slack-tag/posture-pi-github-ro.json" >"${work}/slack-tag-posture.json"
+    jq -s add "${root}/deploy/slots/environments.json" "${work}/slack-tag-posture.json" >"${work}/postures.json"
   fi
+  printf 'CAMUNDA_CONNECTOR_SUBSTRATE_POSTURES=%s\n' "$(jq -c . "${work}/postures.json")" >>"${work}/connectors.env"
   kind_k -n "${slot}" create configmap connectors-env --from-env-file="${work}/connectors.env" \
     --dry-run=client -o yaml | kind_k apply -f - >/dev/null
   # shellcheck disable=SC2016 # envsubst takes the variable names literally; ${CAMUNDA_...} stay for Spring
@@ -377,18 +409,33 @@ start() {
   [[ -n "${slot}" ]] || { printf 'error: cluster %s has no slot\n' "${cluster}" >&2; exit 1; }
   slot_runtime="$(kind_k get namespace "${slot}" -o jsonpath='{.metadata.labels.camunda\.io/sandbox-runtime}')"
   # The slack-tag runtime has the demo's job types and model key too; its template, dev-pi-v2, has pandas.
-  [[ "${process}" == smoke || "${slot_runtime}" == demo || "${slot_runtime}" == slack-tag ]] ||
-    { printf 'error: the review needs the demo or slack-tag runtime (attach --runtime demo)\n' >&2; exit 1; }
+  case "${process}" in
+    smoke) ;;
+    review)
+      [[ "${slot_runtime}" == demo || "${slot_runtime}" == slack-tag ]] ||
+        { printf 'error: the review needs the demo or slack-tag runtime (attach --runtime demo)\n' >&2; exit 1; } ;;
+    review-slack)
+      # It receives Slack through the slack-tag example's webhooks and socket bridge.
+      [[ "${slot_runtime}" == slack-tag ]] ||
+        { printf 'error: the Slack review needs the slack-tag runtime (attach --runtime slack-tag)\n' >&2; exit 1; }
+      [[ -n "${slack_channel}" ]] || { printf 'error: --slack-channel is required\n' >&2; exit 2; } ;;
+    *) printf 'error: unknown process %s\n' "${process}" >&2; exit 2 ;;
+  esac
   api_init "${slot}"
-  if [[ "${process}" == review ]]; then
+  if [[ "${process}" == review || "${process}" == review-slack ]]; then
+    local definition=agent-review-demo
+    [[ "${process}" == review-slack ]] && definition=agent-review-slack
     sed "s/type=\"io.camunda.agenticai:aiagent:subprocess:2\"/type=\"${agent_type}\"/" \
-      "${root}/examples/bpmn/agent-review-demo.bpmn" >"${work}/agent-review-demo.bpmn"
-    api_curl -X POST "${api}/v2/deployments" -F "resources=@${work}/agent-review-demo.bpmn" \
-      -F "resources=@${root}/examples/bpmn/agent-review-form.form" >/dev/null
+      "${root}/examples/bpmn/${definition}.bpmn" >"${work}/${definition}.bpmn"
+    api_curl -X POST "${api}/v2/deployments" -F "resources=@${work}/${definition}.bpmn" \
+      -F "resources=@${root}/examples/bpmn/agent-review-form.form" \
+      -F "resources=@${root}/examples/bpmn/slack-post-file.bpmn" >/dev/null
     document="$(api_curl -X POST "${api}/v2/documents" -F "file=@${root}/examples/data/bookings-2026h1.csv;type=text/csv")"
     jq -n --argjson d "${document}" --arg k "slot-$(date +%s)" \
       --arg p "Review our bookings for January to June 2026. What did we spend, on what, and where? Find anything to look at before closing the half year: errors, risks, unusual patterns. Give me a short report and a chart of spending by month." \
-      '{processDefinitionId: "agent-review-demo", variables: {dataset: $d, userPrompt: $p, requestKey: $k}}' >"${work}/start.json"
+      --arg id "${definition}" --arg c "${slack_channel}" \
+      '{processDefinitionId: $id, variables: ({dataset: $d, requestKey: $k}
+        + (if $c == "" then {userPrompt: $p} else {reviewChannel: $c} end))}' >"${work}/start.json"
     instance="$(api_curl -X POST "${api}/v2/process-instances" -H 'Content-Type: application/json' \
       --data-binary @"${work}/start.json" | jq -r .processInstanceKey)"
     printf 'Review started: process instance %s on cluster %s\n' "${instance}" "${cluster}"

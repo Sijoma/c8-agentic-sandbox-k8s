@@ -1,0 +1,9 @@
+{
+  "name": "c8-bpmn-diagram",
+  "private": true,
+  "type": "module",
+  "description": "Renders example BPMN processes to SVG for the README (hack/render-bpmn).",
+  "dependencies": {
+    "bpmn-js": "17.11.1"
+  }
+}
