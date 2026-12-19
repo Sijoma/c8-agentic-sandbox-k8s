@@ -25,6 +25,9 @@ A Claude Tag-style Slack coding bot orchestrated by **Camunda 8.10's AI Agent Ad
      sandbox (`git`, `rg`, `fd`, `jq`, Python 3.12 with `pandas`/`matplotlib`/`pytest`, Node.js, Go). Sessions and
      `/workspace` persist across Substrate's 30 s idle snapshot/hibernate cycle and resume in under a second on reply.
      `atenet-egress` injects the OpenRouter key (`pi-github-ro` posture); the sandbox never holds real credentials.
+     A call lasts at most 200 seconds, inside the sandbox's 4-minute limit per command: a longer task stops there
+     with its work saved (`pi`'s session and `/workspace`), and the agent calls the tool again with the task `continue`
+     (up to four times), so `pi` goes on where it stopped. Nothing runs between calls, so the sandbox can be suspended.
    - `propose_pr` — exports the modified/added/deleted text and binary files of a repository in the sandbox as a pull
      request proposal (`pendingPr`). It cannot open the pull request.
    - `list_accessible_repos` — lists all repositories installed on Camunda's GitHub App.
