@@ -220,52 +220,62 @@
       <bpmn:outgoing>f_agent_reply</bpmn:outgoing>
 
       <!-- Tool 1: Run coding agent (pi) inside Substrate gVisor sandbox -->
-      <bpmn:serviceTask id="run_coding_agent" name="run_coding_agent" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:serviceTask id="run_coding_agent" name="run_coding_agent" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2" zeebe:modelerTemplateIcon="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='1.5' y='1.5' width='15' height='15' rx='3' fill='%23ede9fe' stroke='%235b21b6' stroke-width='1.4' stroke-dasharray='2.6 1.6'/%3E%3Cpath d='M5 6.5l2.5 2.5L5 11.5' stroke='%235b21b6' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M9 12h4' stroke='%235b21b6' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E">
         <bpmn:documentation>Runs the pi coding agent inside the persistent gVisor Substrate sandbox (/workspace) to clone repos, inspect code, edit files, generate images, and run tests. Returns pi's output.</bpmn:documentation>
         <bpmn:extensionElements>
           <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="2" />
           <zeebe:ioMapping>
-            <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, handle: sandboxHandle, timeout: &quot;PT4M&quot;, command: &quot;printf '%s' '&quot; + replace(fromAi(toolCall.task, &quot;Detailed coding instruction for pi in /workspace (include repo URL to clone if not yet cloned, and exact edits/tests to run)&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;' &gt; /workspace/.turn-prompt.txt &amp;&amp; run-pi-turn &quot; + sessionId}" target="data.toolCall" />
+            <zeebe:input source="exec" target="data.toolCall.operation" />
+            <zeebe:input source="=&quot;printf '%s' '&quot; + replace(fromAi(toolCall.task, &quot;Detailed coding instruction for pi in /workspace (include repo URL to clone if not yet cloned, and exact edits/tests to run)&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;' &gt; /workspace/.turn-prompt.txt &amp;&amp; run-pi-turn &quot; + sessionId" target="data.toolCall.command" />
+            <zeebe:input source="=requestKey" target="data.toolCall.requestKey" />
+            <zeebe:input source="PT4M" target="data.toolCall.timeout" />
             <zeebe:input source="pi-github-ro" target="data.posture" />
-            <zeebe:output source="=toolCallResult" target="toolCallResult" />
-            <zeebe:output source="=if toolCallResult.handle != null then toolCallResult.handle else sandboxHandle" target="sandboxHandle" />
+            <zeebe:output source="=sandboxResult" target="toolCallResult" />
+            <zeebe:output source="=if sandboxResult.handle != null then sandboxResult.handle else sandboxHandle" target="sandboxHandle" />
           </zeebe:ioMapping>
           <zeebe:taskHeaders>
-            <zeebe:header key="resultVariable" value="toolCallResult" />
+            <zeebe:header key="elementTemplateVersion" value="2" />
+            <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.sandbox.substrate.v1" />
+            <zeebe:header key="resultVariable" value="sandboxResult" />
             <zeebe:header key="retryBackoff" value="PT10S" />
+            <zeebe:header key="jobTimeout" value="PT6M" />
           </zeebe:taskHeaders>
           <zeebe:properties>
+            <zeebe:property name="sandboxOperation" value="exec" />
             <zeebe:property name="sandboxMode" value="standalone" />
+            <zeebe:property name="sandboxLanguage" value="shell" />
+            <zeebe:property name="sandboxEnvironment" value="pi-github-ro" />
           </zeebe:properties>
         </bpmn:extensionElements>
       </bpmn:serviceTask>
 
       <!-- Tool 2: propose a pull request; a person approves it in Slack (the gate after the agent) -->
-      <bpmn:serviceTask id="propose_pr" name="propose_pr" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+      <bpmn:serviceTask id="propose_pr" name="propose_pr" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2" zeebe:modelerTemplateIcon="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='1.5' y='1.5' width='15' height='15' rx='3' fill='%23ede9fe' stroke='%235b21b6' stroke-width='1.4' stroke-dasharray='2.6 1.6'/%3E%3Cpath d='M5 6.5l2.5 2.5L5 11.5' stroke='%235b21b6' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M9 12h4' stroke='%235b21b6' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E">
         <bpmn:documentation>Proposes the changes of a git repository in the sandbox as a pull request: exports the changed, added and deleted files. It does not open the pull request: after your reply Camunda posts the proposal in the Slack thread with Approve and Reject buttons, and a person's Approve opens it as a draft. Returns {status, branchName, diffSummary} or {status: error, error}.</bpmn:documentation>
         <bpmn:extensionElements>
           <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="2" />
           <zeebe:ioMapping>
-            <zeebe:input source="=fromAi(toolCall.repoDir, &quot;Absolute path of the cloned git repository in the sandbox, e.g. /workspace/REPO&quot;)" target="repoDir" />
-            <zeebe:input source="=fromAi(toolCall.owner, &quot;GitHub repository owner&quot;)" target="owner" />
-            <zeebe:input source="=fromAi(toolCall.repo, &quot;GitHub repository name&quot;)" target="repo" />
-            <zeebe:input source="=fromAi(toolCall.baseBranch, &quot;Base branch of the pull request, e.g. main&quot;)" target="baseBranch" />
-            <zeebe:input source="=fromAi(toolCall.branchName, &quot;New branch name for the pull request, not used before, e.g. fix/readme-typo&quot;)" target="branchName" />
-            <zeebe:input source="=fromAi(toolCall.commitMessage, &quot;Commit message&quot;)" target="commitMessage" />
-            <zeebe:input source="=fromAi(toolCall.prTitle, &quot;Pull request title&quot;)" target="prTitle" />
-            <zeebe:input source="=fromAi(toolCall.prBody, &quot;Pull request description in Markdown&quot;)" target="prBody" />
-            <zeebe:input source="={operation: &quot;exec&quot;, requestKey: requestKey, handle: sandboxHandle, timeout: &quot;PT30S&quot;, command: &quot;export-pr-tree --repo-dir '&quot; + replace(repoDir, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --owner '&quot; + replace(owner, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --repo '&quot; + replace(repo, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --base-branch '&quot; + replace(baseBranch, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --branch-name '&quot; + replace(branchName, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --commit-message '&quot; + replace(commitMessage, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --pr-title '&quot; + replace(prTitle, &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --pr-body '&quot; + replace(prBody, &quot;'&quot;, &quot;'\\''&quot;) + &quot;'&quot;}" target="data.toolCall" />
+            <zeebe:input source="exec" target="data.toolCall.operation" />
+            <zeebe:input source="=&quot;export-pr-tree --repo-dir '&quot; + replace(fromAi(toolCall.repoDir, &quot;Absolute path of the cloned git repository in the sandbox, e.g. /workspace/REPO&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --owner '&quot; + replace(fromAi(toolCall.owner, &quot;GitHub repository owner&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --repo '&quot; + replace(fromAi(toolCall.repo, &quot;GitHub repository name&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --base-branch '&quot; + replace(fromAi(toolCall.baseBranch, &quot;Base branch of the pull request, e.g. main&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --branch-name '&quot; + replace(fromAi(toolCall.branchName, &quot;New branch name for the pull request, not used before, e.g. fix/readme-typo&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --commit-message '&quot; + replace(fromAi(toolCall.commitMessage, &quot;Commit message&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --pr-title '&quot; + replace(fromAi(toolCall.prTitle, &quot;Pull request title&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;' --pr-body '&quot; + replace(fromAi(toolCall.prBody, &quot;Pull request description in Markdown&quot;), &quot;'&quot;, &quot;'\\''&quot;) + &quot;'&quot;" target="data.toolCall.command" />
+            <zeebe:input source="=requestKey" target="data.toolCall.requestKey" />
+            <zeebe:input source="PT30S" target="data.toolCall.timeout" />
             <zeebe:input source="pi-github-ro" target="data.posture" />
             <zeebe:output source="={ok: exportResult.status = &quot;ok&quot; and exportResult.result.exitCode = 0, p: if ok then from json(exportResult.result.output) else null, proposed: p != null and p.hasPr = true, r: if proposed then {status: &quot;proposed&quot;, branchName: p.branchName, diffSummary: p.diffSummary, next: &quot;After your reply Camunda posts this proposal in the thread with Approve and Reject buttons; only a person's Approve opens the draft pull request. Tell the user to use the buttons. Do not call propose_pr again for this change.&quot;} else {status: &quot;error&quot;, error: if p != null and p.error != null then p.error else if p != null then &quot;there are no changes to propose&quot; else if exportResult.result != null and exportResult.result.output != null then exportResult.result.output else string(exportResult.status)}}.r" target="toolCallResult" />
             <zeebe:output source="={ok: exportResult.status = &quot;ok&quot; and exportResult.result.exitCode = 0, p: if ok then from json(exportResult.result.output) else null, proposed: p != null and p.hasPr = true, r: if proposed then put(p, &quot;draft&quot;, true) else pendingPr}.r" target="pendingPr" />
             <zeebe:output source="={ok: exportResult.status = &quot;ok&quot; and exportResult.result.exitCode = 0, p: if ok then from json(exportResult.result.output) else null, proposed: p != null and p.hasPr = true, r: if proposed then true else prFresh}.r" target="prFresh" />
           </zeebe:ioMapping>
           <zeebe:taskHeaders>
+            <zeebe:header key="elementTemplateVersion" value="2" />
+            <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.sandbox.substrate.v1" />
             <zeebe:header key="resultVariable" value="exportResult" />
-            <zeebe:header key="retryBackoff" value="PT5S" />
+            <zeebe:header key="retryBackoff" value="PT10S" />
+            <zeebe:header key="jobTimeout" value="PT6M" />
           </zeebe:taskHeaders>
           <zeebe:properties>
+            <zeebe:property name="sandboxOperation" value="exec" />
             <zeebe:property name="sandboxMode" value="standalone" />
+            <zeebe:property name="sandboxLanguage" value="shell" />
+            <zeebe:property name="sandboxEnvironment" value="pi-github-ro" />
           </zeebe:properties>
         </bpmn:extensionElements>
       </bpmn:serviceTask>
@@ -615,17 +625,22 @@
 
     <bpmn:sequenceFlow id="f_no_sandbox" name="No" sourceRef="gw_has_sandbox" targetRef="status_closed" />
 
-    <bpmn:serviceTask id="terminate_sandbox" name="Terminate sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="1">
+    <bpmn:serviceTask id="terminate_sandbox" name="Terminate sandbox" zeebe:modelerTemplate="io.camunda.connectors.agenticai.sandbox.substrate.v1" zeebe:modelerTemplateVersion="2" zeebe:modelerTemplateIcon="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='1.5' y='1.5' width='15' height='15' rx='3' fill='%23ede9fe' stroke='%235b21b6' stroke-width='1.4' stroke-dasharray='2.6 1.6'/%3E%3Cpath d='M5 6.5l2.5 2.5L5 11.5' stroke='%235b21b6' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M9 12h4' stroke='%235b21b6' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E">
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="io.camunda:agenticai-sandbox-substrate:1" retries="3" />
         <zeebe:ioMapping>
-          <zeebe:input source="={operation: &quot;terminate&quot;, handle: sandboxHandle}" target="data.toolCall" />
+          <zeebe:input source="terminate" target="data.toolCall.operation" />
+          <zeebe:input source="=sandboxHandle" target="data.toolCall.handle" />
         </zeebe:ioMapping>
         <zeebe:taskHeaders>
+          <zeebe:header key="elementTemplateVersion" value="2" />
+          <zeebe:header key="elementTemplateId" value="io.camunda.connectors.agenticai.sandbox.substrate.v1" />
           <zeebe:header key="resultVariable" value="terminated" />
           <zeebe:header key="retryBackoff" value="PT10S" />
+          <zeebe:header key="jobTimeout" value="PT6M" />
         </zeebe:taskHeaders>
         <zeebe:properties>
+          <zeebe:property name="sandboxOperation" value="terminate" />
           <zeebe:property name="sandboxMode" value="standalone" />
         </zeebe:properties>
       </bpmn:extensionElements>
