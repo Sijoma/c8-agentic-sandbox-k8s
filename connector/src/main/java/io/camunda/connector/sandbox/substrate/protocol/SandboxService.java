@@ -27,6 +27,12 @@ public interface SandboxService {
   /** Ends the sandbox of a handle. Ending a sandbox that is already gone succeeds. */
   void terminate(String handle);
 
+  /**
+   * Ends the sandbox under a request key and returns its handle, or {@code null} if the key has none. Ending a sandbox
+   * that is already gone succeeds.
+   */
+  String end(String requestKey);
+
   /** One live sandbox. Every method may throw {@link SandboxGoneException}. */
   interface Sandbox {
 

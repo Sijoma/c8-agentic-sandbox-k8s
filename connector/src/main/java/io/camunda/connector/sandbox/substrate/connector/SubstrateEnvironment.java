@@ -4,6 +4,7 @@ import io.camunda.connector.sandbox.substrate.adapter.Posture;
 import io.camunda.connector.sandbox.substrate.adapter.SandboxLimits;
 import io.camunda.connector.sandbox.substrate.adapter.SubstrateSettings;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -65,6 +66,21 @@ final class SubstrateEnvironment {
    */
   static SandboxLimits limits(Map<String, String> env) {
     return new SandboxLimits(count(env, "MAX_SANDBOXES"), count(env, "MAX_RUNNING"));
+  }
+
+  /**
+   * The secret sandbox names are derived with, from {@code CAMUNDA_CONNECTOR_SUBSTRATE_NAME_SECRET}, or {@code null} if
+   * unset: names then come from the process instance and request key alone, which anyone can compute.
+   */
+  static byte[] nameSecret(Map<String, String> env) {
+    String value = env.get(PREFIX + "NAME_SECRET");
+    if (value == null || value.isBlank()) {
+      return null;
+    }
+    if (value.strip().length() < 32) {
+      throw new IllegalStateException(PREFIX + "NAME_SECRET must have at least 32 characters");
+    }
+    return value.strip().getBytes(StandardCharsets.UTF_8);
   }
 
   private static int count(Map<String, String> env, String name) {

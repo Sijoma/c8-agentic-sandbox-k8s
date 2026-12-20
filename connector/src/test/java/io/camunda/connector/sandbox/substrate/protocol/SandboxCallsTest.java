@@ -51,9 +51,19 @@ class SandboxCallsTest {
     }
 
     @Test
-    void terminateWithoutAHandleIsOk() {
+    void terminateWithoutAHandleOrASandboxIsOk() {
       assertThat(calls.handle(ToolCall.terminate(null))).isEqualTo(new ToolCallResult("ok", null, null, null));
-      assertThat(sandboxes.events).isEmpty();
+      assertThat(sandboxes.events).containsExactly("end ");
+    }
+
+    @Test
+    void terminateWithoutAHandleEndsTheSandboxOfTheRequestKey() {
+      String handle = calls.handle(ToolCall.exec("key-1", null, "true")).handle();
+
+      assertThat(calls.handle(new ToolCall("terminate", "key-1", null, null, null, null, null)))
+          .isEqualTo(new ToolCallResult("ok", handle, null, null));
+      assertThat(calls.handle(ToolCall.exec("key-1", null, "true")))
+          .isEqualTo(ToolCallResult.error(handle, "SANDBOX_GONE", "The sandbox has ended."));
     }
 
     @Test
@@ -76,9 +86,12 @@ class SandboxCallsTest {
     }
 
     @Test
-    void execWithoutARequestKeyIsNotAProtocolResult() {
-      assertThatThrownBy(() -> calls.handle(new ToolCall("exec", " ", null, "ls", null, null, null)))
-          .isInstanceOf(IllegalArgumentException.class);
+    void execWithoutARequestKeyUsesTheDefaultSandbox() {
+      String blank = calls.handle(new ToolCall("exec", " ", null, "ls", null, null, null)).handle();
+      String absent = calls.handle(new ToolCall("exec", null, null, "ls", null, null, null)).handle();
+
+      assertThat(blank).isEqualTo(absent);
+      assertThat(sandboxes.events).filteredOn(e -> e.startsWith("create")).containsExactly("create ", "create ");
     }
   }
 

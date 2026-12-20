@@ -159,7 +159,7 @@ class SubstrateSandboxFunctionTest {
     SubstrateSandboxFunction byPosture = new SubstrateSandboxFunction(posture -> {
       asked.add(posture);
       return sandboxes;
-    });
+    }, null);
     sandboxes.commands = (command, timeout) -> new CommandOutcome(0, "", false, false);
 
     byPosture.execute(new FakeContext(new SandboxRequest(new Data(exec(null, "ls", null, null), "openrouter"))));
@@ -183,11 +183,60 @@ class SubstrateSandboxFunctionTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  @Test
+  void twoProcessInstancesNeverShareASandboxWhateverTheirKeys() {
+    var call = new SandboxRequest(new Data(exec(null, "ls", null, null), null));
+
+    String first = handleOf(function.execute(new FakeContext(call, 4711)));
+    String again = handleOf(function.execute(new FakeContext(call, 4711)));
+    String other = handleOf(function.execute(new FakeContext(call, 4712)));
+
+    assertThat(again).as("the same instance and key").isEqualTo(first);
+    assertThat(other).as("another instance, the same key").isNotEqualTo(first);
+    assertThat(sandboxes.events).filteredOn(e -> e.startsWith("create"))
+        .containsExactly("create 4711/key-1", "create 4711/key-1", "create 4712/key-1");
+  }
+
+  @Test
+  void withASecretTheSandboxKeyIsAnHmacOfTheInstanceAndKey() {
+    byte[] secret = "a-slot-secret-of-at-least-32-characters".getBytes(StandardCharsets.UTF_8);
+    var withSecret = new SubstrateSandboxFunction(posture -> sandboxes, secret);
+    var call = new SandboxRequest(new Data(exec(null, "ls", null, null), null));
+
+    withSecret.execute(new FakeContext(call, 4711));
+
+    // printf '4711/key-1' | openssl dgst -sha256 -hmac 'a-slot-secret-of-at-least-32-characters'
+    assertThat(sandboxes.events).contains("create 7434bd0edba6733a059784eb2ebfb6fafe848684863575e280517baffb5324d1");
+  }
+
+  @Test
+  void endingWithoutAHandleEndsTheSandboxOfThisInstanceOnly() {
+    function.execute(new FakeContext(new SandboxRequest(new Data(exec(null, "ls", null, null), null)), 4711));
+    var end = new ToolCallInput("terminate", "key-1", null, null, null, null, null);
+
+    function.execute(new FakeContext(new SandboxRequest(new Data(end, null)), 4712));
+    function.execute(new FakeContext(new SandboxRequest(new Data(end, null)), 4711));
+
+    assertThat(sandboxes.events).filteredOn(e -> e.startsWith("end")).containsExactly("end 4712/key-1", "end 4711/key-1");
+    assertThat(sandboxes.gone).containsExactly("handle-1");
+  }
+
+  @SuppressWarnings("unchecked")
+  private static String handleOf(Object result) {
+    return (String) ((Map<String, Object>) result).get("handle");
+  }
+
   private final class FakeContext implements OutboundConnectorContext {
     private final SandboxRequest request;
+    private final long processInstanceKey;
 
     FakeContext(SandboxRequest request) {
+      this(request, 4711);
+    }
+
+    FakeContext(SandboxRequest request, long processInstanceKey) {
       this.request = request;
+      this.processInstanceKey = processInstanceKey;
     }
 
     @Override
@@ -197,7 +246,7 @@ class SubstrateSandboxFunctionTest {
         public Map<String, String> getCustomHeaders() { return Map.of(); }
         public String getVariables() { return "{}"; }
         public String getType() { return SubstrateSandboxFunction.TYPE; }
-        public long getProcessInstanceKey() { return 4711; }
+        public long getProcessInstanceKey() { return processInstanceKey; }
         public String getBpmnProcessId() { return "process"; }
         public int getProcessDefinitionVersion() { return 1; }
         public long getProcessDefinitionKey() { return 2; }

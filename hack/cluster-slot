@@ -203,6 +203,9 @@ api_init() {
 }
 api_curl() { curl -fsS -H @"${work}/auth-header" "$@"; }
 
+# A random request key: two starts never share one, even in the same second.
+new_key() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
+
 # The image of a sandbox template of this repository.
 template_image() {
   case "$1" in
@@ -286,6 +289,13 @@ attach() {
   done
 
   say "The cluster's client and the runtime's secrets"
+  # The secret sandbox names are derived with. Kept across attaches, so a running process keeps its sandbox; detach
+  # deletes it with the namespace, so a later attach of a new cluster never reaches an old sandbox by name.
+  if ! kind_k -n "${slot}" get secret sandbox-names >/dev/null 2>&1; then
+    kind_k -n "${slot}" create secret generic sandbox-names \
+      --from-literal="secret=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" >/dev/null
+    printf 'sandbox name secret created in %s/sandbox-names\n' "${slot}"
+  fi
   kind_k -n "${slot}" create secret generic camunda-client --from-env-file="${client_env_file}" \
     --dry-run=client -o yaml | kind_k apply -f - >/dev/null
   printf 'client stored in %s/camunda-client\n' "${slot}"
@@ -431,7 +441,7 @@ start() {
       -F "resources=@${root}/examples/bpmn/agent-review-form.form" \
       -F "resources=@${root}/examples/bpmn/slack-post-file.bpmn" >/dev/null
     document="$(api_curl -X POST "${api}/v2/documents" -F "file=@${root}/examples/data/bookings-2026h1.csv;type=text/csv")"
-    jq -n --argjson d "${document}" --arg k "slot-$(date +%s)" \
+    jq -n --argjson d "${document}" --arg k "slot-$(new_key)" \
       --arg p "Review our bookings for January to June 2026. What did we spend, on what, and where? Find anything to look at before closing the half year: errors, risks, unusual patterns. Give me a short report and a chart of spending by month." \
       --arg id "${definition}" --arg c "${slack_channel}" \
       '{processDefinitionId: $id, variables: ({dataset: $d, requestKey: $k}
@@ -445,7 +455,7 @@ start() {
   printf 'print("hello from the sandbox of a slot")\n' >"${work}/script.py"
   api_curl -X POST "${api}/v2/deployments" -F "resources=@${root}/examples/bpmn/m3a-substrate-sandbox.bpmn" >/dev/null
   document="$(api_curl -X POST "${api}/v2/documents" -F "file=@${work}/script.py;type=text/x-python")"
-  jq -n --arg key "slot-smoke-$(date +%s)" --argjson doc "${document}" \
+  jq -n --arg key "slot-smoke-$(new_key)" --argjson doc "${document}" \
     '{processDefinitionId: "substrate-sandbox-m3a", variables: {requestKey: $key, script: $doc, waitDuration: "PT45S"}}' \
     >"${work}/start.json"
   instance="$(api_curl -X POST "${api}/v2/process-instances" -H 'Content-Type: application/json' \

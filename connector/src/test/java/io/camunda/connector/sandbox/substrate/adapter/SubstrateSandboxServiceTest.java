@@ -156,6 +156,24 @@ class SubstrateSandboxServiceTest {
   }
 
   @Test
+  void endByKeyTombstonesAndSuspendsTheSandboxOfTheKey() {
+    String handle = service.create("key-1").handle();
+    actors.setRunning(NAME, true);
+
+    assertThat(service.end("key-1")).isEqualTo(handle);
+
+    assertThat(actors.get(NAME).orElseThrow().workerSelector()).containsEntry("camunda.io/tombstone", "true");
+    assertThat(actors.suspended).containsExactly(NAME);
+    assertThatThrownBy(() -> service.create("key-1")).isInstanceOf(SandboxGoneException.class);
+  }
+
+  @Test
+  void endByKeyWithoutASandboxDoesNothing() {
+    assertThat(service.end("key-never-used")).isNull();
+    assertThat(actors.selectorUpdates).isZero();
+  }
+
+  @Test
   void terminateTwiceIsHarmless() {
     String handle = service.create("key-1").handle();
 

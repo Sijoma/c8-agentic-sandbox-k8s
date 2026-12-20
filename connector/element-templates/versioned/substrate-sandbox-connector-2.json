@@ -1,0 +1,614 @@
+{
+  "$schema": "https://unpkg.com/@camunda/zeebe-element-templates-json-schema/resources/schema.json",
+  "name": "Run Code in an Agent Substrate Sandbox",
+  "id": "io.camunda.connectors.agenticai.sandbox.substrate.v1",
+  "version": 2,
+  "description": "Execute code in an isolated Agent Substrate sandbox that keeps its files between tasks, also while the process waits",
+  "documentationRef": "https://github.com/Sijoma/c8-agentic-sandbox-k8s/blob/main/SPEC.md",
+  "category": {
+    "id": "connectors",
+    "name": "Connectors"
+  },
+  "appliesTo": [
+    "bpmn:Task"
+  ],
+  "elementType": {
+    "value": "bpmn:ServiceTask"
+  },
+  "icon": {
+    "contents": "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='1.5' y='1.5' width='15' height='15' rx='3' fill='%23ede9fe' stroke='%235b21b6' stroke-width='1.4' stroke-dasharray='2.6 1.6'/%3E%3Cpath d='M5 6.5l2.5 2.5L5 11.5' stroke='%235b21b6' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M9 12h4' stroke='%235b21b6' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E"
+  },
+  "groups": [
+    {
+      "id": "operation",
+      "label": "Operation"
+    },
+    {
+      "id": "codeExecution",
+      "label": "Code Execution"
+    },
+    {
+      "id": "session",
+      "label": "Session Settings"
+    },
+    {
+      "id": "connector",
+      "label": "Connector"
+    },
+    {
+      "id": "output",
+      "label": "Output mapping"
+    },
+    {
+      "id": "error",
+      "label": "Error handling"
+    },
+    {
+      "id": "retries",
+      "label": "Retries"
+    }
+  ],
+  "properties": [
+    {
+      "type": "Hidden",
+      "value": "io.camunda:agenticai-sandbox-substrate:1",
+      "binding": {
+        "type": "zeebe:taskDefinition",
+        "property": "type"
+      }
+    },
+    {
+      "id": "operation",
+      "label": "Operation",
+      "group": "operation",
+      "type": "Dropdown",
+      "value": "exec",
+      "description": "Run code in the sandbox, or end it. The AI Agent tool option needs the AI Agent's sandbox protocol.",
+      "choices": [
+        {
+          "name": "Run code",
+          "value": "exec"
+        },
+        {
+          "name": "End the sandbox",
+          "value": "terminate"
+        },
+        {
+          "name": "AI Agent tool (sandbox protocol)",
+          "value": "tool"
+        }
+      ],
+      "binding": {
+        "type": "zeebe:property",
+        "name": "sandboxOperation"
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "standalone",
+      "binding": {
+        "type": "zeebe:property",
+        "name": "sandboxMode"
+      },
+      "condition": {
+        "property": "operation",
+        "oneOf": [
+          "exec",
+          "terminate"
+        ]
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "tool",
+      "binding": {
+        "type": "zeebe:property",
+        "name": "sandboxMode"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "tool"
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "sandbox",
+      "binding": {
+        "type": "zeebe:property",
+        "name": "io.camunda.agenticai.gateway.type"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "tool"
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "=toolCall",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "tool"
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "toolCallResult",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "resultVariable"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "tool"
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "exec",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.operation"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "terminate",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.operation"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "terminate"
+      }
+    },
+    {
+      "id": "language",
+      "label": "Language",
+      "group": "codeExecution",
+      "type": "Dropdown",
+      "value": "python",
+      "description": "The language of the code. JavaScript needs Node.js in the sandbox image.",
+      "choices": [
+        {
+          "name": "Python",
+          "value": "python"
+        },
+        {
+          "name": "JavaScript",
+          "value": "javascript"
+        },
+        {
+          "name": "Shell command",
+          "value": "shell"
+        }
+      ],
+      "binding": {
+        "type": "zeebe:property",
+        "name": "sandboxLanguage"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
+      "id": "code",
+      "label": "Code",
+      "group": "codeExecution",
+      "type": "Text",
+      "feel": "optional",
+      "description": "The code to run, in /workspace. Inside an AI Agent sub-process, let the model write it: =fromAi(toolCall.code, \"The Python code to run\").",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.code"
+      },
+      "constraints": {
+        "notEmpty": true
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "equals": "exec"
+          },
+          {
+            "property": "language",
+            "oneOf": [
+              "python",
+              "javascript"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "=\"python3 - <<'CAMUNDA_CODE'\\n\" + code + \"\\nCAMUNDA_CODE\"",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.command"
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "equals": "exec"
+          },
+          {
+            "property": "language",
+            "equals": "python"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "=\"node - <<'CAMUNDA_CODE'\\n\" + code + \"\\nCAMUNDA_CODE\"",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.command"
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "equals": "exec"
+          },
+          {
+            "property": "language",
+            "equals": "javascript"
+          }
+        ]
+      }
+    },
+    {
+      "id": "command",
+      "label": "Command",
+      "group": "codeExecution",
+      "type": "Text",
+      "feel": "optional",
+      "optional": true,
+      "description": "A shell command, run in /workspace, for example python3 analyse.py. Inside an AI Agent sub-process, let the model write it: =fromAi(toolCall.command, \"The shell command to run\").",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.command"
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "equals": "exec"
+          },
+          {
+            "property": "language",
+            "equals": "shell"
+          }
+        ]
+      }
+    },
+    {
+      "id": "inputs",
+      "label": "Files into the sandbox",
+      "group": "codeExecution",
+      "type": "Text",
+      "feel": "required",
+      "optional": true,
+      "description": "Camunda documents to write before the command, as a list of {path, document}, for example =[{path: \"data/bookings.csv\", document: dataset}]. Up to 8 MiB each.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.inputs"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
+      "id": "outputs",
+      "label": "Files to retrieve",
+      "group": "codeExecution",
+      "type": "Text",
+      "feel": "required",
+      "optional": true,
+      "description": "Paths to read after the command, as a list, for example =[\"out/report.md\", \"out/chart.png\"]. Each comes back as a Camunda document in result.outputs. Up to 8 MiB each.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.outputs"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
+      "id": "timeout",
+      "label": "Command timeout",
+      "group": "codeExecution",
+      "type": "String",
+      "optional": true,
+      "description": "ISO 8601 duration for the command, for example PT2M. Defaults to PT1M, at most PT4M.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.timeout"
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
+      "id": "requestKey",
+      "label": "Sandbox key",
+      "group": "session",
+      "type": "String",
+      "feel": "required",
+      "value": "=requestKey",
+      "description": "Names the sandbox. The first task with a key creates it; later tasks with the same key use it, with its files, also after the process waited. Typically one key per process instance, set at the start.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.requestKey"
+      },
+      "constraints": {
+        "notEmpty": true
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "exec"
+      }
+    },
+    {
+      "id": "handle",
+      "label": "Sandbox handle",
+      "group": "session",
+      "type": "String",
+      "feel": "required",
+      "value": "=sandboxHandle",
+      "description": "The sandbox to end: the handle from the result of a task in it. A result expression such as ={sandboxHandle: handle} on that task keeps it.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.toolCall.handle"
+      },
+      "constraints": {
+        "notEmpty": true
+      },
+      "condition": {
+        "property": "operation",
+        "equals": "terminate"
+      }
+    },
+    {
+      "id": "environment",
+      "label": "Sandbox environment",
+      "group": "session",
+      "type": "Dropdown",
+      "value": "python-data",
+      "description": "What the sandbox has and may reach: the image with its tools, and the network. The connector runtime defines the environments; a name it does not define fails the task, with the names it has.",
+      "choices": [
+        {
+          "name": "Python for data (python-data): Python 3.12, pandas, matplotlib; no network",
+          "value": "python-data"
+        },
+        {
+          "name": "Coding agent (pi-github-ro): Python, Node.js, git, pi; GitHub and the model API, key added outside",
+          "value": "pi-github-ro"
+        },
+        {
+          "name": "The runtime's default",
+          "value": "default"
+        },
+        {
+          "name": "Other (enter a name)",
+          "value": "other"
+        }
+      ],
+      "binding": {
+        "type": "zeebe:property",
+        "name": "sandboxEnvironment"
+      },
+      "condition": {
+        "property": "operation",
+        "oneOf": [
+          "exec",
+          "tool"
+        ]
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "python-data",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.posture"
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "oneOf": [
+              "exec",
+              "tool"
+            ]
+          },
+          {
+            "property": "environment",
+            "equals": "python-data"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Hidden",
+      "value": "pi-github-ro",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.posture"
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "oneOf": [
+              "exec",
+              "tool"
+            ]
+          },
+          {
+            "property": "environment",
+            "equals": "pi-github-ro"
+          }
+        ]
+      }
+    },
+    {
+      "id": "posture",
+      "label": "Environment name",
+      "group": "session",
+      "type": "String",
+      "description": "The name of a sandbox environment (a posture) this connector runtime defines.",
+      "binding": {
+        "type": "zeebe:input",
+        "name": "data.posture"
+      },
+      "constraints": {
+        "notEmpty": true
+      },
+      "condition": {
+        "allMatch": [
+          {
+            "property": "operation",
+            "oneOf": [
+              "exec",
+              "tool"
+            ]
+          },
+          {
+            "property": "environment",
+            "equals": "other"
+          }
+        ]
+      }
+    },
+    {
+      "id": "version",
+      "label": "Version",
+      "group": "connector",
+      "type": "Hidden",
+      "value": "2",
+      "description": "Version of the element template",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "elementTemplateVersion"
+      }
+    },
+    {
+      "id": "id",
+      "label": "ID",
+      "group": "connector",
+      "type": "Hidden",
+      "value": "io.camunda.connectors.agenticai.sandbox.substrate.v1",
+      "description": "ID of the element template",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "elementTemplateId"
+      }
+    },
+    {
+      "id": "resultVariable",
+      "label": "Result variable",
+      "group": "output",
+      "type": "String",
+      "optional": true,
+      "description": "Name of variable to store the response in: {status, handle, result: {exitCode, output, outputs, timedOut, truncated}, error}. An AI Agent tool returns toolCallResult: name it so, or, with output mappings of your own, give it another name and map it to toolCallResult.",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "resultVariable"
+      },
+      "condition": {
+        "property": "operation",
+        "oneOf": [
+          "exec",
+          "terminate"
+        ]
+      }
+    },
+    {
+      "id": "resultExpression",
+      "label": "Result expression",
+      "group": "output",
+      "type": "Text",
+      "feel": "required",
+      "optional": true,
+      "description": "Expression to map the response into process variables, for example ={stdout: result.output, exitCode: result.exitCode, files: result.outputs[document != null].document, sandboxHandle: handle}: output is stdout and stderr together.",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "resultExpression"
+      },
+      "condition": {
+        "property": "operation",
+        "oneOf": [
+          "exec",
+          "terminate"
+        ]
+      }
+    },
+    {
+      "id": "errorExpression",
+      "label": "Error expression",
+      "group": "error",
+      "type": "Text",
+      "feel": "required",
+      "optional": true,
+      "description": "Expression to handle errors. A call the sandbox refuses returns status \"error\" with error {code, message}, so the AI Agent can correct it; to stop the process instead: =if response.status = \"error\" then bpmnError(\"SANDBOX_\" + response.error.code, response.error.message) else null. With a result expression, refer to its variables instead of response. A command that exits non-zero is no error: its exit code is in result.exitCode.",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "errorExpression"
+      }
+    },
+    {
+      "id": "retryCount",
+      "label": "Retries",
+      "group": "retries",
+      "type": "String",
+      "value": "3",
+      "description": "Number of retries, for transient failures such as no worker with room.",
+      "binding": {
+        "type": "zeebe:taskDefinition",
+        "property": "retries"
+      }
+    },
+    {
+      "id": "retryBackoff",
+      "label": "Retry backoff",
+      "group": "retries",
+      "type": "String",
+      "value": "PT10S",
+      "description": "ISO-8601 duration to wait between retries",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "retryBackoff"
+      }
+    },
+    {
+      "id": "jobTimeout",
+      "label": "Job timeout",
+      "group": "retries",
+      "type": "String",
+      "value": "PT6M",
+      "optional": true,
+      "description": "ISO-8601 duration after which Zeebe considers this job timed out if not yet completed. At least PT6M: a command runs up to PT4M, after the sandbox is created or resumed.",
+      "binding": {
+        "type": "zeebe:taskHeader",
+        "key": "jobTimeout"
+      }
+    }
+  ]
+}

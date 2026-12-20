@@ -121,6 +121,12 @@ spec:
           value: ${SLOT}
         - name: CAMUNDA_CONNECTOR_SUBSTRATE_TEMPLATE
           value: ${TEMPLATE}
+        # The slot's secret for sandbox names (docs/adr/0010-sandboxes-bound-to-process-instances.md).
+        - name: CAMUNDA_CONNECTOR_SUBSTRATE_NAME_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: sandbox-names
+              key: secret
         - name: CAMUNDA_CONNECTOR_SUBSTRATE_MAX_SANDBOXES
           value: "100"
         - name: CAMUNDA_CONNECTOR_SUBSTRATE_MAX_RUNNING

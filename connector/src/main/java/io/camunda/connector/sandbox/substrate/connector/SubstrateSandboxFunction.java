@@ -46,13 +46,14 @@ public class SubstrateSandboxFunction implements OutboundConnectorFunction {
       Status.Code.UNAVAILABLE, Status.Code.DEADLINE_EXCEEDED, Status.Code.RESOURCE_EXHAUSTED, Status.Code.ABORTED);
 
   private final Function<String, SandboxService> sandboxes;
+  private final byte[] nameSecret;
 
   /**
    * Used by the connector runtime: configuration comes from the environment; the clients are created on first use and
    * shared by every posture's sandboxes.
    */
   public SubstrateSandboxFunction() {
-    this(new PerPosture(System.getenv()));
+    this(new PerPosture(System.getenv()), SubstrateEnvironment.nameSecret(System.getenv()));
   }
 
   /** One sandbox service whatever the posture, for tests: any posture but {@code none} is unknown. */
@@ -62,11 +63,13 @@ public class SubstrateSandboxFunction implements OutboundConnectorFunction {
         throw unknownPosture(posture, Set.of("none"));
       }
       return sandboxes.get();
-    });
+    }, null);
   }
 
-  SubstrateSandboxFunction(Function<String, SandboxService> sandboxes) {
+  /** @param nameSecret the slot's secret for sandbox names, or {@code null} (see {@link InstanceSandboxes}) */
+  SubstrateSandboxFunction(Function<String, SandboxService> sandboxes, byte[] nameSecret) {
     this.sandboxes = Objects.requireNonNull(sandboxes);
+    this.nameSecret = nameSecret;
   }
 
   @Override
@@ -74,8 +77,11 @@ public class SubstrateSandboxFunction implements OutboundConnectorFunction {
     SandboxRequest request = context.bindVariables(SandboxRequest.class);
     ToolCallResult result;
     try {
-      SandboxCalls calls = new SandboxCalls(sandboxes.apply(request.posture()),
-          new CamundaDocumentStore(context, context.getJobContext().getProcessInstanceKey()));
+      long processInstanceKey = context.getJobContext().getProcessInstanceKey();
+      // Request keys name sandboxes within this process instance only.
+      SandboxCalls calls = new SandboxCalls(
+          new InstanceSandboxes(sandboxes.apply(request.posture()), processInstanceKey, nameSecret),
+          new CamundaDocumentStore(context, processInstanceKey));
       result = calls.handle(request.toToolCall());
     } catch (SandboxLimits.LimitReachedException e) {
       throw ConnectorRetryException.builder()
