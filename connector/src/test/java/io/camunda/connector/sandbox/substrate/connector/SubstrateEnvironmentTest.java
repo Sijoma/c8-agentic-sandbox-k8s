@@ -13,6 +13,18 @@ import org.junit.jupiter.api.Test;
 class SubstrateEnvironmentTest {
 
   @Test
+  void theNameSecretIsOptionalButNotShort() {
+    assertThat(SubstrateEnvironment.nameSecret(Map.of())).isNull();
+    assertThat(SubstrateEnvironment.nameSecret(Map.of("CAMUNDA_CONNECTOR_SUBSTRATE_NAME_SECRET", " ")))
+        .isNull();
+    assertThat(SubstrateEnvironment.nameSecret(Map.of(
+        "CAMUNDA_CONNECTOR_SUBSTRATE_NAME_SECRET", "x".repeat(32)))).hasSize(32);
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> SubstrateEnvironment.nameSecret(Map.of(
+        "CAMUNDA_CONNECTOR_SUBSTRATE_NAME_SECRET", "too-short")))
+        .isInstanceOf(IllegalStateException.class).hasMessageContaining("at least 32 characters");
+  }
+
+  @Test
   void defaultsFitARuntimeInTheSubstrateCluster() {
     var settings = SubstrateEnvironment.settings(Map.of(
         "CAMUNDA_CONNECTOR_SUBSTRATE_ATESPACE", "c8-poc",

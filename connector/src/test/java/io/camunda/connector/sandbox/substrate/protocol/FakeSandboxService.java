@@ -46,6 +46,16 @@ public class FakeSandboxService implements SandboxService {
     gone.add(handle);
   }
 
+  @Override
+  public String end(String requestKey) {
+    events.add("end " + requestKey);
+    String handle = handleByKey.get(requestKey);
+    if (handle != null) {
+      gone.add(handle);
+    }
+    return handle;
+  }
+
   public FakeSandbox sandbox(String handle) {
     return byHandle.get(handle);
   }

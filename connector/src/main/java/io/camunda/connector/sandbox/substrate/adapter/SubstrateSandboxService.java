@@ -137,6 +137,22 @@ public final class SubstrateSandboxService implements SandboxService {
     }
   }
 
+  @Override
+  public String end(String requestKey) {
+    String name = actorName(requestKey);
+    ActorRecord actor = actors.get(name).orElse(null);
+    if (actor == null) {
+      return null;
+    }
+    if (!isTombstoned(actor)) {
+      actors.setWorkerSelector(name, actor.uid(), TOMBSTONE);
+    }
+    if (actor.running()) {
+      actors.suspend(name);
+    }
+    return handle(actor);
+  }
+
   /** A new sandbox waits while the cluster has {@code maxSandboxes} that have not ended; an existing one is reused. */
   private void checkSandboxLimit(String name) {
     if (limits.maxSandboxes() == 0) {

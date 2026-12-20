@@ -48,18 +48,22 @@ public final class SandboxCalls {
         blankToNull(call.handle()), Protocol.UNSUPPORTED_OPERATION, Protocol.unsupportedOperation(operation));
   }
 
+  /** Ends the sandbox of the handle, or without one, the sandbox under the request key. */
   private ToolCallResult terminate(ToolCall call) {
     String handle = blankToNull(call.handle());
     if (handle != null) {
       sandboxes.terminate(handle);
+      return ToolCallResult.terminated(handle);
     }
-    return ToolCallResult.terminated(handle);
+    return ToolCallResult.terminated(sandboxes.end(requestKey(call)));
+  }
+
+  /** The request key, {@code ""} if absent: a caller that names no sandbox gets its default one. */
+  static String requestKey(ToolCall call) {
+    return isBlank(call.requestKey()) ? "" : call.requestKey();
   }
 
   private ToolCallResult exec(ToolCall call) {
-    if (isBlank(call.requestKey())) {
-      throw new IllegalArgumentException("exec needs a requestKey; the agent sends one with every call");
-    }
     String sentHandle = blankToNull(call.handle());
     String command = isBlank(call.command()) ? null : call.command();
     List<Input> inputs = call.inputs() == null ? List.of() : call.inputs();
@@ -102,7 +106,7 @@ public final class SandboxCalls {
     // Step 2: open or create the sandbox.
     Sandbox sandbox;
     try {
-      sandbox = sentHandle != null ? sandboxes.open(sentHandle) : sandboxes.create(call.requestKey());
+      sandbox = sentHandle != null ? sandboxes.open(sentHandle) : sandboxes.create(requestKey(call));
     } catch (SandboxGoneException gone) {
       return gone(sentHandle != null ? sentHandle : gone.handle());
     }

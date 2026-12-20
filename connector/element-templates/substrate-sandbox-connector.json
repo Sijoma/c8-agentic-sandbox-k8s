@@ -2,7 +2,7 @@
   "$schema": "https://unpkg.com/@camunda/zeebe-element-templates-json-schema/resources/schema.json",
   "name": "Run Code in an Agent Substrate Sandbox",
   "id": "io.camunda.connectors.agenticai.sandbox.substrate.v1",
-  "version": 2,
+  "version": 3,
   "description": "Execute code in an isolated Agent Substrate sandbox that keeps its files between tasks, also while the process waits",
   "documentationRef": "https://github.com/Sijoma/c8-agentic-sandbox-k8s/blob/main/SPEC.md",
   "category": {
@@ -351,19 +351,19 @@
       "group": "session",
       "type": "String",
       "feel": "required",
-      "value": "=requestKey",
-      "description": "Names the sandbox. The first task with a key creates it; later tasks with the same key use it, with its files, also after the process waited. Typically one key per process instance, set at the start.",
+      "description": "Optional. Names a sandbox within this process instance; empty is the instance's own sandbox. Tasks of the instance with the same key share it, also after the process waited. No other process instance can reach it, whatever key its model uses.",
       "binding": {
         "type": "zeebe:input",
         "name": "data.toolCall.requestKey"
       },
-      "constraints": {
-        "notEmpty": true
-      },
       "condition": {
         "property": "operation",
-        "equals": "exec"
-      }
+        "oneOf": [
+          "exec",
+          "terminate"
+        ]
+      },
+      "optional": true
     },
     {
       "id": "handle",
@@ -371,19 +371,16 @@
       "group": "session",
       "type": "String",
       "feel": "required",
-      "value": "=sandboxHandle",
-      "description": "The sandbox to end: the handle from the result of a task in it. A result expression such as ={sandboxHandle: handle} on that task keeps it.",
+      "description": "Optional. Ends the sandbox of a handle from a result, for example one passed from another process instance. Empty ends this instance's sandbox under the sandbox key.",
       "binding": {
         "type": "zeebe:input",
         "name": "data.toolCall.handle"
       },
-      "constraints": {
-        "notEmpty": true
-      },
       "condition": {
         "property": "operation",
         "equals": "terminate"
-      }
+      },
+      "optional": true
     },
     {
       "id": "environment",
@@ -502,7 +499,7 @@
       "label": "Version",
       "group": "connector",
       "type": "Hidden",
-      "value": "2",
+      "value": "3",
       "description": "Version of the element template",
       "binding": {
         "type": "zeebe:taskHeader",

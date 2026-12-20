@@ -58,7 +58,7 @@ agent has at most one sandbox element. The agent activates it with a `toolCall` 
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `operation` | yes | `exec` |
-| `requestKey` | yes | Identifies the sandbox to create |
+| `requestKey` | no | Identifies the sandbox to create within the process instance (5.2); absent or blank is the instance's own sandbox. The AI Agent sends one with every call |
 | `handle` | no | Sandbox from an earlier result; without it, the call creates the sandbox under `requestKey` |
 | `command` | no | Shell command; blank counts as absent |
 | `timeout` | no | ISO 8601 duration; default `PT60S`, maximum `PT4M`, larger values become `PT4M`; blank or `null` counts as absent; unparseable, zero or negative returns `INVALID_REQUEST` |
@@ -302,11 +302,18 @@ same three.
 ### 5.2 Actor name
 
 ```
-actorName = "sbx-" + lowercaseHex(SHA-256(UTF-8(requestKey)))[0:32]
+scopedKey = processInstanceKey + "/" + requestKey            # requestKey "" if absent or blank
+key       = lowercaseHex(HMAC-SHA256(nameSecret, UTF-8(scopedKey)))   # scopedKey if there is no secret
+actorName = "sbx-" + lowercaseHex(SHA-256(UTF-8(key)))[0:32]
 ```
 
-36 characters, always a valid DNS label, 128 bits of the hash. The same request key always gives the same name, which
-makes creation idempotent.
+36 characters, always a valid DNS label, 128 bits of the hash. The process instance key comes from the job context,
+never from a variable; it has only digits and ends at the first `/`, so no request key gives the name of another
+instance's sandbox. The same instance and request key always give the same name, which makes creation idempotent; two
+instances never share a sandbox. `nameSecret` is `CAMUNDA_CONNECTOR_SUBSTRATE_NAME_SECRET` (at least 32 characters),
+which `hack/cluster-slot attach` creates once per slot; without it, as on kind, names are bound to the instance but
+computable. A handle (5.3) is not bound: passing it to a called process shares its sandbox on purpose. See
+`docs/adr/0010-sandboxes-bound-to-process-instances.md`.
 
 ### 5.3 Handle
 
@@ -372,7 +379,7 @@ timeout MUST be longer than `PT4M` plus file transfers; the template sets `PT6M`
 
 | Case | Result |
 | --- | --- |
-| No handle | `{status: ok, handle: null}` |
+| No handle | Ends the instance's sandbox under the request key (5.2) as below, `{status: ok, handle}`; `{status: ok, handle: null}` if it has none |
 | Handle of a live actor | Tombstone (5.4), suspend if running, then `{status: ok, handle}` |
 | Handle of a gone actor | `{status: ok, handle}` |
 
@@ -383,7 +390,7 @@ timeout MUST be longer than `PT4M` plus file transfers; the template sets `PT6M`
 | Template ID | `io.camunda.connectors.agenticai.sandbox.substrate.v1` |
 | Task type | `io.camunda:agenticai-sandbox-substrate:1` |
 | Extension property | `io.camunda.agenticai.gateway.type` = `sandbox`, in "AI Agent tool" mode only |
-| Operations (version 2) | "Run a command" and "End the sandbox", each field an input of `data.toolCall` (`requestKey`, `command`, `inputs`, `outputs`, `timeout`; `handle`); "AI Agent tool" for the AI Agent's protocol |
+| Operations (version 3) | "Run code" and "End the sandbox", each field an input of `data.toolCall` (`requestKey`, optional, empty is the instance's own sandbox; `command` or `code`; `inputs`, `outputs`, `timeout`; to end, `requestKey` or `handle`); "AI Agent tool" for the AI Agent's protocol |
 | Tool-mode input | `data.toolCall` = `=toolCall` |
 | Network posture | `data.posture`, a posture name; empty is `none` (7.2) |
 | Standalone input (version 1) | `data.toolCall` = `={operation: "terminate", handle: agent.context.properties.sandbox.handle}` |
@@ -393,7 +400,7 @@ timeout MUST be longer than `PT4M` plus file transfers; the template sets `PT6M`
 
 The terminate task after an AI Agent Sub-process needs "Include agent context" on, as the protocol states.
 
-Implemented in `connector/element-templates/substrate-sandbox-connector.json` (version 2; version 1 under `versioned/`),
+Implemented in `connector/element-templates/substrate-sandbox-connector.json` (version 3; versions 1 and 2 under `versioned/`),
 valid against the element template JSON schema. Version 2 is a form laid out like Camunda's "Run Code with AWS Bedrock Code
 Interpreter": Operation, Code Execution (language: Python and JavaScript code run from a quoted heredoc, or a
 shell command; files in, files to retrieve, timeout), Session Settings (sandbox key
@@ -631,7 +638,8 @@ results separately; shared cluster load and node auto-provisioning must not sile
   any caller on its allow-list and resumes the actor with its own rights; it does not check which atespace the caller
   may use. Two Camunda clusters in one installation (one namespace and atespace each) are separated at `ate-api` (each one's
   ServiceAccounts are editors of their own atespace only), but a slot's runtime could call another slot's sandbox
-  through the router if it knew the actor's name (derived from a hash of the request key). Acceptable for test
+  through the router if it knew the actor's name. With the slot's name secret (5.2) the name cannot be computed from
+  the request key or the process instance, which makes that harder, not impossible. Acceptable for test
   environments; for a shared installation ask upstream for per-atespace authorization at the router, or keep one
   router per tenant.
 - Workload identity sameness (GKE docs, "Identity sameness", checked 2026-12-13): IAM identifies a principal by
